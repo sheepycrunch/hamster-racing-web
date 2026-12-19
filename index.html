@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>THE HAMSTER DUMPSTER</title>
+  <meta property="og:title" content="THE HAMSTER DUMPSTER">
+  <meta property="og:image" content="./preview.png">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="wrap">
+    <div class="screen-wrap" id="drop">
+      <canvas id="screen" width="320" height="240" tabindex="0" aria-label="THE HAMSTER DUMPSTER"></canvas>
+      <div class="overlay" id="overlay">
+        <p id="status">LOADING…</p>
+        <div class="bar-wrap" id="barWrap"><div class="bar-fill" id="barFill"></div></div>
+        <p class="hint" id="hint"></p>
+        <label class="file-btn" id="fileBtn" hidden>
+          OPEN HAMSTER.HPK<input type="file" id="file" accept=".hpk">
+        </label>
+      </div>
+    </div>
+    <div class="bar">
+      <span class="keys"><kbd>D</kbd> RUN · <kbd>A</kbd> BRAKE · <kbd>W</kbd>/<kbd>S</kbd> STEER · <kbd>SPACE</kbd> JUMP · <kbd>C</kbd> SHOP · <kbd>R</kbd> RETRY · <kbd>ESC</kbd> BACK</span>
+      <span class="ctl">
+        <button id="fsBtn" type="button">FULL</button>
+        <button id="mute" type="button" aria-pressed="false">SND</button>
+        <input id="vol" type="range" min="0" max="100" value="80" aria-label="volume">
+        <span id="fps" class="fps"></span>
+      </span>
+    </div>
+  </main>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
