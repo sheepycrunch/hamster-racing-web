@@ -174,6 +174,17 @@ export class Raster {
       vy[i] = m[4] * x + m[5] * y + m[6] * z + m[7];
       vz[i] = m[8] * x + m[9] * y + m[10] * z + m[11];
       rim[i] = 0;
+      if (opts.bolt) {
+        // Self-lit facets keep a narrow view-dependent glint even in shade.
+        const u = N[i*3], v = N[i*3+1], w = N[i*3+2];
+        const nx = m[0]*u + m[1]*v + m[2]*w, ny = m[4]*u + m[5]*v + m[6]*w;
+        const nz = m[8]*u + m[9]*v + m[10]*w;
+        const length = Math.hypot(nx, ny, nz)*Math.hypot(vx[i], vy[i], vz[i]);
+        const facing = Math.max(0, -(nx*vx[i] + ny*vy[i] + nz*vz[i]) / (length || 1));
+        vl[i] = .78 + .22*facing;
+        rim[i] = 156 * facing**16;
+        continue;
+      }
       if (unlit) { vl[i] = 1 + bright; continue; }
       // One radial light field for overlapping meshes, in world space.
       const nx = center ? x : N[i * 3], ny = center ? y : N[i * 3 + 1], nz = center ? z : N[i * 3 + 2];
@@ -206,16 +217,16 @@ export class Raster {
     for (let t = 0; t < mesh.tc; t++) {
       const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
       poly.length = 0;
-      poly.push(this._vert(a, mesh), this._vert(b, mesh), this._vert(c, mesh));
+      poly.push(this._vert(a, mesh, opts.bolt), this._vert(b, mesh, opts.bolt), this._vert(c, mesh, opts.bolt));
       const pts = clipFrustum(poly, this);
       for (let k = 1; k + 1 < pts.length; k++) this._tri(pts[0], pts[k], pts[k + 1], tex, opts, cull);
     }
   }
 
-  _vert(i, mesh) {
+  _vert(i, mesh, bolt) {
     const z = this._vz[i], fog = this.fog;
     const fade = fog ? Math.min(fog.max, Math.max(0, (z-fog.near)*fog.rate)) : 0;
-    return { x: this._vx[i], y: this._vy[i], z, u: mesh.uv[i * 2], v: mesh.uv[i * 2 + 1],
+    return { x: this._vx[i], y: this._vy[i], z, u: bolt ? (mesh.aux[i] + .5) / 8 : mesh.uv[i * 2], v: mesh.uv[i * 2 + 1],
       l: this._vl[i], rim: this._rim[i], fade };
   }
 
@@ -223,7 +234,7 @@ export class Raster {
     const f = this.focal, jit = this.jitter, cx = this.cx, cy = this.cy;
     const pr = (p) => {
       let sx = cx + p.x / p.z * f, sy = cy - p.y / p.z * f;
-      if (jit && opts.keyBlack) { sx = nearest(sx*16)/16; sy = nearest(sy*16)/16; }
+      if (jit && (opts.keyBlack || opts.subpixel)) { sx = nearest(sx*16)/16; sy = nearest(sy*16)/16; }
       else if (jit) { sx = nearest(sx*.5)*2; sy = nearest(sy); }
       return sx === sx ? [sx, sy] : [0, 0];
     };
@@ -231,7 +242,7 @@ export class Raster {
     const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
     if (area === 0) return;
     // Verified against the real HPAK maps with the right-handed camera.
-    if (cull && area > 0) return;
+    if (cull && (opts.inverted ? area < 0 : area > 0)) return;
     // The top-left tie rule is independent of the barycentric gradients.
     const sign = area < 0 ? 1 : -1;
     const inclusive = (dx,dy) => dy ? dy * sign > 0 : dx * sign < 0;
@@ -275,10 +286,10 @@ export class Raster {
         else { r = g = b = 200; }
         const l = nearest(256 * (w0 * A.l + w1 * B.l + w2 * C.l));
         const rim = w0*A.rim + w1*B.rim + w2*C.rim;
-        const fade = w0*A.fade + w1*B.fade + w2*C.fade;
-        r = ((r*l >> 8) + nearest(.035*rim + (fog ? fog[0]*fade : 0))) * tr;
+        const fade = opts.subpixel ? 0 : w0*A.fade + w1*B.fade + w2*C.fade;
+        r = ((r*l >> 8) + nearest((opts.bolt ? 1 : .035)*rim + (fog ? fog[0]*fade : 0))) * tr;
         g = ((g*l >> 8) + nearest(rim + (fog ? fog[1]*fade : 0))) * tg;
-        b = ((b*l >> 8) + nearest(.56*rim + (fog ? fog[2]*fade : 0))) * tb;
+        b = ((b*l >> 8) + nearest((opts.bolt ? 1 : .56)*rim + (fog ? fog[2]*fade : 0))) * tb;
         if (alpha < 1) {
           const d = fb[o];
           r = r * alpha + (d & 255) * (1 - alpha);

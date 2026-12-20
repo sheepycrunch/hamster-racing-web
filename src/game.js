@@ -176,7 +176,7 @@ export class Game {
     Object.assign(s.p, { panic: 0, vr: 0, vy: 0, h: 0, pose: POSE.RUN, running: true, spinYaw: 0 });
     Object.assign(s, { attack: ATK.NONE, coast: 0, dashSpeed: 0, chargeT: 0, rollTimer: 0, driftDir: 0,
       driftHot: false, trickTimer: 0, flash: 0, shake: 0, slowmo: 1, slowT: 0, cine: null, shock: null });
-    s.ghosts.length = s.enemyProjs.length = 0;
+    s.ghosts.length = s.enemyProjs.length = s.cases.length = s.muzzles.length = 0;
     s.rivals.forEach(v => { v.state = 0; v.next = Infinity; });
     if (s.boss) {
       this.st = this.t = 0;

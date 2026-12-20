@@ -42,7 +42,7 @@ export const RFLAG = Object.freeze({ REVERSE: 1, NO_SCORE: 2, BIPED: 4, HANDSTAN
 export const ENEMIES = Object.freeze([
   // name           skin scale   rad/s  stamina (seconds at 1x drain), attack and rig
   ['QUAD_RUNNER',    3, 1.00,  0.88,  9.6],
-  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 1.55, burst: 3, interval: 0.16, muzzle: 0.75 }],
+  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 1.55, burst: 3, interval: 0.16 }],
   ['BIPED_RUNNER',   5, 1.00,  1.40,  8.6, { biped: true }],
   ['BOXER',         32, 1.02,  0.98,  9.4, { biped: true, melee: 0.46, duration: 0.22, reach: 0.40 }],
   ['CLEAVER',       33, 1.04,  0.78,  9.4, { biped: true, melee: 0.66, duration: 0.30, reach: 0.42 }],
@@ -52,11 +52,11 @@ export const ENEMIES = Object.freeze([
   ['CANE_ELDER',    37, 0.98,  0.40, 11.0, { noScore: true }],
   ['HANDSTAND',     38, 1.00,  1.15,  9.0, { handstand: true }],
   ['SCOOTER',       40, 1.10, -1.05,  9.2],
-  ['MOTORCYCLE',    41, 1.14,  1.90,  8.4, { reverse: true }],
-  ['MINICAR_PISTOL',42, 1.12,  1.00,  9.6, { fire: 1.30, muzzle: 0.62 }],
-  ['KEICAR_SMG',    43, 1.18,  1.30,  9.8, { fire: 1.70, burst: 4, interval: 0.11, muzzle: 0.66 }],
-  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 1.90, burst: 6, interval: 0.085, muzzle: 1.40 }],
-  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.10, cannon: true, muzzle: 0.62 }],
+  ['MOTORCYCLE',    41, 1.14,  1.90,  8.4, {}],
+  ['MINICAR_PISTOL',42, 1.12,  1.00,  9.6, { fire: 1.30 }],
+  ['KEICAR_SMG',    43, 1.18,  1.30,  9.8, { fire: 1.70, burst: 4, interval: 0.11 }],
+  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 1.90, burst: 6, interval: 0.085 }],
+  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.10, cannon: true }],
   ['TRAIN_3CAR',    46, 1.14,  0.72, 11.0, { train: true, hp: 3 }],
 ].map(([name, skin, scale, speed, stamina, options = {}], ai) => Object.freeze({
   name, skin, scale, speed, stamina, prop: ai < 10 ? 22 + ai : 44 + ai, ...options,
@@ -147,13 +147,81 @@ function worldPoint(a, r, tilt, height = 0) {
   const z = mul(r, sin(a)), h = mul(BOWL_CUP_COEFF, sq(r)), c = cos(tilt), s = sin(tilt);
   return [mul(r, cos(a)), add(add(add(0.9, mul(h, c)), mul(z, s)), height), sub(mul(z, c), mul(h, s))];
 }
-function surfaceBelow([x, , Z], tilt, polar) {
+function surfaceBelow([x, , Z], tilt, polar, clipToRim = true, brass = false) {
   const c = cos(tilt), s = sin(tilt), b = mul(BOWL_CUP_COEFF, s);
   const q = add(Z, mul(b, sq(x)));
   const disc = Math.max(0, sub(sq(c), 4 * mul(b, q)));
-  const z = div(2 * q, add(c, Math.sqrt(disc))), rr = add(sq(x), sq(z));
+  let z = div(2 * q, add(c, Math.sqrt(disc))), rr = add(sq(x), sq(z));
   if (polar) { polar.r = Math.sqrt(rr); polar.a = Math.atan2(z, x); }
-  return rr > add(sq(SAUCER_R), 0.00001) ? 0 : add(add(0.9, mul(mul(rr, BOWL_CUP_COEFF), c)), mul(z, s));
+  if (clipToRim && rr > add(sq(SAUCER_R), 0.00001)) return 0;
+  let height = mul(rr, BOWL_CUP_COEFF);
+  if (brass && rr < f(.414736)) {
+    // Same vertical ray through the saucer's three spindle rings as track_case_surface.
+    for (let n=0; n<5; n++) {
+      const r = f(Math.sqrt(rr));
+      height = Math.max(mul(rr, BOWL_CUP_COEFF), Math.min(add(.350, mul(-.213270142,r)),
+        add(.496751479, mul(-.710059172,r)), add(.68425, mul(-1.0625,r))));
+      z = div(add(Z,mul(height,s)),c);
+      rr = add(sq(x),sq(z));
+    }
+  }
+  return add(add(0.9, mul(height, c)), mul(z, s));
+}
+
+export const caseSpinTime = c => c.bounce ? add(c.bounce, mul(.40,c.tick-c.bounce)) : c.tick;
+
+// rivals.asm gun_sockets, in each prop's bind space. Only the pistol
+// inherits a paw translation. All other sockets are rigid on the chassis.
+const GUNS = {
+  1:  { lift: 0,    cap: [0,.740,.556],       port: [.163,.725,-.035],  eject: [2.45,3.65,-.55],  bore: [0,.072976,.997334] },
+  12: { lift: .262, cap: [-.157,.151,.613],   port: [-.203,.166,.330],  eject: [-2.25,3.20,-.68], bore: [0,0,1] },
+  13: { lift: .327, cap: [-.960,.300,-.320],  port: [-.685,.321,-.364], eject: [-.85,3.22,-2.12], bore: [-1,0,0] },
+  14: { lift: .350, cap: [0,.870,.340],       port: [.081,.842,-.364],  eject: [2.75,3.80,-.55],  bore: [0,.058722,.998274] },
+  15: { lift: .265, cap: [-.254,.287,1.284],  port: [-.391,.256,.446],  eject: [-2.42,4.30,-1.22], bore: [0,.118332,.992974] },
+};
+const PISTOL_GRIP = [-.285,.203,.126];
+const EXIT_TICKS = 3, FLASH_BURN = 4, TANK_BURN = 5, SMOKE_END = 16;
+
+function gunPose(v, tilt, eject = false) {
+  const gun = GUNS[v.ai], scale = v.scale > 0 ? v.scale : 1;
+  const reverse = v.flags & RFLAG.REVERSE;
+  const yaw = sub(reverse ? 0 : Math.PI, v.a);
+  const bank = f(Math.atan(f(v.r) * f(CUP_SLOPE))) * (reverse ? 1 : -1);
+  const cy = cos(yaw), sy = sin(yaw), cb = cos(bank), sb = sin(bank), c = cos(tilt), s = sin(tilt);
+  // rival_mount: Rx(-tilt) * (Ry(yaw) * Rz(bank) * scale), column by column.
+  function axis(x, y, z) {
+    y = mul(y, scale); z = mul(z, scale);
+    return [mul(x, scale), add(mul(c, y), mul(s, z)), sub(mul(c, z), mul(s, y))];
+  }
+  const X = axis(mul(cy, cb), sb, -mul(sy, cb));
+  const Y = axis(-mul(cy, sb), cb, mul(sy, sb));
+  const Z = axis(sy, 0, cy);
+  const origin = rivalPosition(v, tilt).map((p, i) => add(p, mul(Y[i], gun.lift)));
+  function project([x, y, z], i) {
+    return add(add(mul(X[i], x), mul(Y[i], y)), mul(Z[i], z));
+  }
+  function point(local) {
+    if (v.ai === 12) local = local.map((n, i) => add(n, PISTOL_GRIP[i]));
+    return origin.map((p, i) => add(p, project(local, i)));
+  }
+  const vector = local => local.map((_, i) => div(project(local, i), scale));
+  const pose = { world: point(gun.cap), dir: vector(gun.bore) };
+  if (eject) { pose.port = point(gun.port); pose.vel = vector(gun.eject); }
+  return pose;
+}
+
+function aimRound(q, tilt) {
+  // track_unproject extends the bowl beneath a barrel overhanging the lip.
+  q.h = sub(q.world[1], surfaceBelow(q.world, tilt, q, false));
+  q.r = f(q.r); q.a = f(q.a);
+  if (q.a < 0) q.a = add(q.a, TAU);
+  const da = shortArc(sub(q.aimA, q.a)), dr = sub(q.aimR, q.r);
+  const arc = mul(da, add(q.r, q.aimR) * 0.5);
+  const cannon = q.kind === 'cannon';
+  const flight = cannon ? f(1.20) : Math.max(f(0.60), div(Math.sqrt(add(sq(arc), sq(dr))), 4.2));
+  q.av = div(da, flight); q.vr = div(dr, flight);
+  q.vy = cannon ? sub(mul(4.905, add(flight, 1 / 60)), div(sub(q.h, 0.20), flight)) : div(sub(0.22, q.h), flight);
+  q.ttl = add(flight, 0.35);
 }
 
 // ragdoll.asm: torso, head, cheeks, front and rear paws. The last three
@@ -256,7 +324,7 @@ export class Sim {
     this.hits = 0; this.bonkCd = 0; this.flash = 0; this.shake = 0; this.lastKo = 2; this.nearMisses = 0;
     this.runSeeds = 0; this.seeds = []; this.seedLane = 0; this.seedDue = 0;
     this.shock = null;                // {x,y,z,r,t}
-    this.enemyProjs = [];
+    this.enemyProjs = []; this.cases = []; this.muzzles = [];
     this.rosterCursor = 0;
     this.rivals = ENTRY_TIMES.map(rivalSlot);
     this.caption = null; this.captionT = 0;
@@ -397,7 +465,8 @@ export class Sim {
     this.p.h = this.flash = this.shake = this.slowT = 0;
     this.p.running = true; this.slowmo = 1;
     this._jog(1 / 60);
-    this.seeds.length = this.enemyProjs.length = this.particles.length = this.dust.length = 0;
+    this.seeds.length = this.enemyProjs.length = this.cases.length = this.muzzles.length = 0;
+    this.particles.length = this.dust.length = 0;
     for (const v of this.rivals) Object.assign(v, rivalSlot(Infinity, v.i), { hp: 0 });
     this.setCaption(this.boss ? 'BOSS CLEAR!!' : 'STAGE CLEAR!!', 4);
     this.fxSlots.fill(0);
@@ -1109,11 +1178,29 @@ export class Sim {
       case 16: break; // fixed-speed convoy
     }
     if ([3, 7, 8, 10, 11, 12].includes(v.ai)) v.r = clamp(v.r, MIN_TRACK, RIVAL_RIM);
-    v.speed = mul(spec.speed, speed);
+    speed = mul(spec.speed, speed);
+    if (!this.fail && this.omega > 0 && [5, 6, 11, 12, 13].includes(v.ai)) {
+      // Forward is decreasing angle. Compare both actors at the start of
+      // the tick and control the gap relative to the moving dish.
+      const d = shortArc(sub(v.a, this.p.a)), step = this.p.angleStep ?? 0;
+      const playerRate = div(step, dt), pace = sub(this.omega, playerRate);
+      const cruise = this.driftHot || pace >= f(OMEGA50);
+      if (cruise || Math.abs(d) <= f(1.10) || v.speed < 0) {
+        const hold = cruise ? 1 : Math.max(0, add(1, mul(sub(pace, OMEGA50), .40)));
+        const gap = v.ai === 12 ? .61 : v.ai === 13 ? .70 : sub(.86, mul(.14, speed));
+        const correction = mul(6, shortArc(sub(mul(hold, gap), add(d, step))));
+        const limit = add(1.80, mul(.50, speed));
+        speed = add(playerRate, clamp(correction, -limit, limit));
+      }
+      const accel = f(this.attack === ATK.DASH ? 1.80 : .24);
+      speed = add(v.speed, clamp(sub(speed, v.speed), -accel, accel));
+    }
+    v.speed = speed;
     const stride = add(0.28, mul(0.39, Math.abs(v.speed)));
     v.stride = orbit(v.stride, spec.noScore ? stride * 0.5 : stride);
     v.meleeT = Math.max(0, sub(v.meleeT, dt));
     const period = spec.fire || spec.melee;
+    let trigger = false;
     if (period && !this.fail) {
       // Retain sub-tick remainders for both the attack and the burst.
       v.fireCd = sub(v.fireCd, dt);
@@ -1130,26 +1217,63 @@ export class Sim {
       if (v.shotsLeft && v.shotCd <= 1e-5) {
         v.shotsLeft--;
         v.shotCd = add(v.shotCd, spec.interval || 0);
-        this._fireEnemy(v);
+        trigger = true;
       }
     }
     v.a = orbit(v.a, mul(v.speed, dt));
+    // A trigger samples the post-orbit pose. Only burning flashes follow it.
+    const flash = this.muzzles[v.i];
+    if (trigger) this._fireEnemy(v);
+    else if (flash && flash.tick <= TANK_BURN && flash.type === v.ai) Object.assign(flash, gunPose(v, this.tilt));
   }
 
   _fireEnemy(v) {
-    if (this.enemyProjs.length >= 16) return;
-    const { cannon, muzzle } = ENEMIES[v.ai], p = this.p;
-    // Aim at release, before the shooter moves. The turret's remaining
-    // burst count is 2, 1, 0 here, sweeping outside -> centre -> inside.
-    const target = v.ai === 1 ? clamp(add(p.r, mul(v.shotsLeft - 1, 0.42)), MIN_TRACK, RIVAL_RIM) : p.r;
-    const da = shortArc(sub(p.a, v.a)), dr = sub(target, v.r);
-    const arc = mul(da, add(v.r, target) * 0.5);
-    const flight = cannon ? 1.20 : Math.max(0.60, div(Math.sqrt(add(sq(arc), sq(dr))), 4.2));
-    const vy = cannon ? sub(mul(4.905, add(flight, 1 / 60)), div(0.42, flight)) : div(sub(0.22, muzzle), flight);
-    insertSlot(this.enemyProjs, {
-      type: v.ai, kind: cannon ? 'cannon' : 'bullet', a: v.a, r: v.r,
-      av: div(da, flight), vr: div(dr, flight), h: muzzle, vy, ttl: add(flight, 0.35),
-    });
+    const type = v.ai, { cannon } = ENEMIES[type];
+    const { world, dir, port, vel } = gunPose(v, this.tilt, true);
+    this.muzzles[v.i] = { type, world, dir, tick: 1 };
+    if (this.enemyProjs.length < 16) {
+      // Snapshot the sweep lane now, even though the aim is recomputed
+      // from each successive bore position. Remaining rounds are 2, 1, 0.
+      const aimR = type === 1 ? clamp(add(this.p.r, mul(v.shotsLeft - 1, 0.42)), MIN_TRACK, RIVAL_RIM) : this.p.r;
+      const q = { type, kind: cannon ? 'cannon' : 'bullet', world: world.slice(),
+        dir: dir.map(d => mul(d, cannon ? .154 : .107)), age: -1, aimA: f(this.p.a), aimR: f(aimR) };
+      aimRound(q, this.tilt);
+      insertSlot(this.enemyProjs, q);
+    }
+    // A saturated round pool still emits brass. Variation uses no gameplay RNG.
+    let slot = 0;
+    while (this.cases[slot]) slot++;
+    if (slot >= 32) return;
+    const n = ((this.tick + v.shotsLeft + v.i * 4) * 7) & 15;
+    const gain = add(.84, mul(n, .024));
+    this.cases[slot] = { type, world: port, vel: vel.map(d => mul(d, gain)), phase: mul(n, .41887902), tick: 1, bounce: 0 };
+  }
+
+  _stepCases(dt) {
+    for (let i = 0; i < this.cases.length; i++) {
+      const c = this.cases[i];
+      if (!c) continue;
+      if (++c.tick > 84 || (c.bounce && c.tick - c.bounce > 13)) {
+        this.cases[i] = null;
+        continue;
+      }
+      const { world, vel } = c;
+      vel[1] = sub(vel[1], .23);
+      for (let k = 0; k < 3; k++) world[k] = add(world[k], mul(vel[k], dt));
+      const y = surfaceBelow(world, this.tilt, null, true, true);
+      if (y <= 0 || sub(world[1],y) > f(.205)) continue;
+      const pitch = add(c.phase,mul(caseSpinTime(c),.331));
+      const extent = add(mul(.052,Math.abs(cos(pitch))),mul(.108,Math.abs(sin(pitch))));
+      const floor = add(y, c.type === 15 ? mul(extent,1.64) : extent);
+      if (world[1] > floor) continue;
+      world[1] = floor;
+      if (c.bounce) {
+        if (vel[1] <= 0) this.cases[i] = null;
+        continue;
+      }
+      c.bounce = c.tick;
+      vel[0] = mul(vel[0], .63); vel[1] = mul(vel[1], -.31); vel[2] = mul(vel[2], .63);
+    }
   }
 
   _enemyProjectiles(dt) {
@@ -1158,20 +1282,35 @@ export class Sim {
     for (let i = 0; i < this.enemyProjs.length; i++) {
       const q = this.enemyProjs[i];
       const cannon = q.kind === 'cannon';
-      q.ttl = sub(q.ttl, dt);
-      if (q.ttl <= 1e-5) continue;
-      q.r = add(q.r, mul(q.vr, dt));
-      if (q.r <= 0 || q.r > f(SAUCER_R)) continue;
-      q.a = orbit(q.a, mul(q.av, dt));
-      if (cannon) q.vy = sub(q.vy, 0.1635);
-      q.h = add(q.h, mul(q.vy, dt));
-      if (!cannon) q.h = Math.max(0.12, q.h);
-      const P = worldPoint(q.a, q.r, this.tilt, Math.max(0, q.h));
-      if (this.fail && q.h > 0) {
+      q.age = (q.age ?? 0) + 1;
+      if (!q.age) { // first draw is exactly at the cap, before collision
         this.enemyProjs[keep++] = q;
         continue;
       }
-      const shattered = q.h <= 0 || (wave && add(sq(sub(P[0], wave.x)), sq(sub(P[2], wave.z))) <= sq(wave.r));
+      if (q.age <= EXIT_TICKS && q.aimA !== undefined) {
+        for (let k = 0; k < 3; k++) q.world[k] = add(q.world[k], q.dir[k]);
+        aimRound(q, this.tilt);
+      } else {
+        // Scripted rounds without a muzzle snapshot start directly in flight.
+        q.ttl = sub(q.ttl, dt);
+        if (q.ttl <= 1e-5) continue;
+        const r = add(q.r, mul(q.vr, dt));
+        if (r <= 0 || (r > f(SAUCER_R) && r >= q.r)) continue;
+        const previous = q.world ?? worldPoint(q.a, q.r, this.tilt, q.h);
+        q.r = r; q.a = orbit(q.a, mul(q.av, dt));
+        if (cannon) q.vy = sub(q.vy, .1635);
+        q.h = add(q.h, mul(q.vy, dt));
+        if (!cannon) q.h = Math.max(f(.12), q.h);
+        q.world = worldPoint(q.a, q.r, this.tilt, Math.max(0, q.h));
+        if (q.h <= 0) { this._emitAt(q.world, 0x03ffbe42, 7); continue; }
+        q.dir = q.world.map((x, k) => sub(x, previous[k]));
+      }
+      if (this.fail) {
+        this.enemyProjs[keep++] = q;
+        continue;
+      }
+      const P = q.world;
+      const shattered = wave && add(sq(sub(P[0], wave.x)), sq(sub(P[2], wave.z))) <= sq(wave.r);
       const d2 = add(this._trackGap(q.a, q.r, q.av, dt), sq(sub(sub(q.h, p.h), 0.20)));
       if (shattered || d2 <= f(cannon ? 0.1024 : 0.0676)) {
         if (shattered || this.attack === ATK.CHARGE) this._emitAt(P, 0x03ffbe42, 7);
@@ -1193,10 +1332,13 @@ export class Sim {
 
   _rivals(dt, omegaMax = OMEGA_MAX) {
     if (this.mode === 'tutorial') return;
+    this._stepCases(dt);
     const diff = Math.min(div(this.survive, ROUND_SECONDS), 1);
     const fraction = Math.min(div(Math.abs(this.omega), Math.max(omegaMax, 1)), 1);
     const drain = mul(dt, add(0.65, mul(1.85, fraction)));
     for (const v of this.rivals) {
+      const flash = this.muzzles[v.i];
+      if (flash && ++flash.tick > (flash.type === 15 ? SMOKE_END : FLASH_BURN)) this.muzzles[v.i] = null;
       if (v.state === 0) {
         if (this.fail) continue;
         if (v.next === null) {

@@ -11,7 +11,7 @@ const count = abi.FB_WIDTH * abi.FB_HEIGHT;
 let modulePromise;
 
 export async function createCore(pack, seed = () => Math.random() * 0x100000000) {
-  if (pack.loaded !== TOTAL_ASSETS || pack.errors.length) throw new Error('Incomplete v20 HPAK');
+  if (pack.loaded !== TOTAL_ASSETS || pack.errors.length) throw new Error('Incomplete v21 HPAK');
   if (!modulePromise) {
     const bytes = Uint8Array.from(atob(engine), c => c.charCodeAt(0));
     modulePromise = WebAssembly.compile(bytes);

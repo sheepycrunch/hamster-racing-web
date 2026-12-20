@@ -1,7 +1,9 @@
 // 3D scene assembly: hamster 8-segment rig (raster.asm skinning + r_poses), stage arena,
 // shop counter with the rigged clerk, Lord Cheekpuff, FX decals. Pure drawing, no DOM.
+import { actorFX } from './engine_data.js';
+import { parseMesh, parseTexture } from './hpk.js';
 import { m4, W, H } from './renderer.js';
-import { POSE, TRICK, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, OMEGA_MAX, clamp, smooth, TAU } from './sim.js';
+import { POSE, TRICK, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js';
 
 export const MESH = { HAMSTER: 0, SAUCER: 1, CAGE: 2, HAND: 3, BLANKET: 4, SEED: 5, FLOWER: 6, RIBBON: 7, HEADBAND: 8,
   DRIFT: 9, TUT_LAB: 10, SHOPKEEPER: 18, BOSS_CHAIR: 19, BOSS_HAMSTER: 20, BOSS_ORB: 21, ENEMY_PROP_0: 22,
@@ -452,6 +454,7 @@ export function drawRival(r, pack, v, tilt, coach = false) {
   r.drawMesh(pack.meshes[MESH.HAMSTER], { tex: pack.textures[v.skin] ?? pack.textures[TEX.RIVAL1], model, bones: body });
   r.drawMesh(pack.meshes[spec.prop], { tex: pack.textures[TEX.ENEMY_GEAR], model, bones: rig });
   if (v.ai === 13 || v.ai === 14) drawPassenger(r, pack, model, v.ai === 14);
+  if (!coach && v.state === 2 && v.sweat) return { v, model, body, rig };
 }
 
 // The JS raster stores view distance and little-endian RGBA. Convert at
@@ -492,86 +495,106 @@ function projectFx(r, point, bias) {
     ppm: f32(Math.sqrt(basis2) / p[2]) };
 }
 
-// Ring, hot core, dark stroke and additive RGB, indexed by EP_ACTIVE >> 8.
-const ORB_COLORS = {
-  1:  [0x6ff4ff, 0xffffff, 0x003a6a, [60,214,255]],
-  12: [0xff6ae6, 0xffffff, 0x55004a, [255,70,236]],
-  13: [0xffe64a, 0xffffff, 0x6a3a00, [255,170,34]],
-  14: [0xffb436, 0xfffbe0, 0x642800, [255,128,20]],
-  15: [0xff4a14, 0xfff2a8, 0x5a0a00, [255,72,16]],
-};
+// Reuse the actual assembled meshes, HTEX palettes and arch profiles in
+// the standalone JS preview. The browser game runs the NASM through Wasm.
+const FX = {};
+for (const [name, b64] of Object.entries(actorFX)) {
+  const raw = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  if (name.startsWith('sweat_')) FX[name] = raw;
+  else {
+    const read = name.endsWith('_mesh') ? parseMesh : parseTexture;
+    FX[name] = { name, ...read(raw.buffer, 0, raw.length) };
+  }
+}
+const BOLT = { 1: FX.cyan, 12: FX.magenta, 13: FX.lemon, 14: FX.amber, 15: FX.vermilion };
+const EXIT_SCALE = [.34,.57,.79,1], BURN_SCALE = [.88,1.10,.86,.54,.31], BURN_ROLL = [.14,.57,.82,1.23,1.55];
 
-// r_orb_px (2890-3026). All four squared distances use 1/16 px².
-function drawRound(r, q, tilt, tick) {
-  const point = aboveDish(q,tilt);
-  const p = projectFx(r, point, 48);
+function along(point, [x,y,z], roll) {
+  return m4.trs(...point, Math.atan2(x,z), -Math.atan2(y,Math.hypot(x,z)), roll);
+}
+
+function drawBallistics(r, pack, sim) {
+  for (const q of sim.enemyProjs) {
+    const pos = q.world ?? aboveDish(q,sim.tilt), p = projectFx(r,pos,0);
+    if (!p) continue;
+    const heavy = q.kind === 'cannon', age = Math.max(0,q.age ?? 3);
+    const mesh = pack.meshes[heavy ? MESH.ENEMY_PROJ_CANNON : MESH.ENEMY_PROJ_BULLET];
+    const orient = along(pos,q.dir ?? [0,0,1],age*.165);
+    const size = clamp(32/p.ppm,1,2.60) * EXIT_SCALE[Math.min(3,age)];
+    const model = m4.mul(orient,m4.scale(size));
+    r.drawMesh(mesh, { model, tex: BOLT[q.type] ?? FX.lemon, bolt: true, subpixel: true });
+    if (age < 2) continue;
+    const rim = Math.min(.34,(heavy ? 5.8 : 10)/p.ppm);
+    const tex = q.type === 1 ? FX.rim_cool : q.type === 12 ? FX.rim_pink : FX.rim_warm;
+    r.drawMesh(mesh, { model: m4.mul(orient,m4.scale(size+rim,size+rim,size+.47*rim)),
+      tex, inverted: true, unlit: true, subpixel: true });
+  }
+  for (const c of sim.cases ?? []) {
+    if (!c) continue;
+    const p = projectFx(r,c.world,0);
+    if (!p) continue;
+    const scale = clamp(35/p.ppm,1,2.55) * (c.type === 15 ? 1.64 : 1);
+    const t = caseSpinTime(c);
+    const model = m4.trs(...c.world,c.phase+t*.217,c.phase+t*.331,c.phase+t*.459,scale);
+    r.drawMesh(FX.case_mesh, { model, tex: FX.bronze, unlit: true, subpixel: true });
+  }
+}
+
+function drawMuzzles(r, sim) {
+  for (const flash of sim.muzzles ?? []) {
+    if (!flash) continue;
+    const t = flash.tick-1, heavy = flash.type === 15;
+    if (t < (heavy ? 5 : 4)) {
+      const size = BURN_SCALE[t] * (heavy ? 1.47 : 1);
+      const model = m4.mul(along(flash.world,flash.dir,BURN_ROLL[t]), m4.scale(1.26*size,1.26*size,.90*size));
+      r.drawMesh(FX.fire_mesh, { model, tex: FX.powder, cull: false, unlit: true, zwrite: false, subpixel: true });
+    } else if (heavy && t < 16) {
+      const age = t-5, lift = age*.027, remaining = 16-t;
+      const point = flash.world.map((x,i) => x+flash.dir[i]*(.21+.039*age));
+      point[1] += lift;
+      const model = m4.mul(along(point,flash.dir,lift),m4.scale(.21+.028*age));
+      r.drawMesh(FX.fume_mesh, { model, tex: FX.fumes, normalCenter: point, ambient: .82, diffuse: .18,
+        ditherLevel: remaining+(remaining >> 2) });
+    }
+  }
+}
+
+function drawSweat(r, pack, pose, tick) {
+  const { v, model, body, rig } = pose;
+  const p = projectFx(r,m4.apply(m4.mul(model,body[1]),0,.522,.195),0);
   if (!p) return;
-  const shell = q.kind === 'cannon', phase = tick & 7;
-  const radius = clamp(f32(p.ppm * f32(shell ? .24 : .13)), 3, 14);
-  const halo = f32(radius * f32((shell ? 2 : 2.25) + .09 * Math.min(phase, 8-phase)));
-  const sq = d => nearest(16 * f32(d*d));
-  const core2 = sq(f32(radius*f32(.52))), ring2 = sq(radius), edge2 = sq(f32(radius+1.25)), halo2 = sq(halo);
-  const span = Math.max(1, halo2 - ring2);
-  const colors = shell ? ORB_COLORS[15] : ORB_COLORS[q.type] ?? ORB_COLORS[13];
-  const ring = rgb24(colors[0]), core = rgb24(colors[1]), edge = rgb24(colors[2]);
-  const cx = nearest(p.x), cy = nearest(p.y), size = nearest(halo) + 1;
-  for (let y = Math.max(0,cy-size); y <= Math.min(H-1,cy+size); y++) {
-    const dy2 = (y-cy) ** 2;
-    for (let x = Math.max(0,cx-size); x <= Math.min(W-1,cx+size); x++) {
-      const d2 = 16 * ((x-cx) ** 2 + dy2), i = y*W+x;
-      if (d2 >= halo2 || p.depth >= z16(r.zb[i])) continue;
-      const color = r.fb[i];
-      if (d2 <= edge2) {
-        r.fb[i] = (color & 0xff000000) | (d2 <= core2 ? core : d2 <= ring2 ? ring : edge);
-      } else {
-        const k = Math.trunc((halo2-d2) * 256 / span);
-        r.fb[i] = addLight(color, colors[3], k*k >> 8);
+  const profile = FX.sweat_arches, base = (clamp(nearest(p.ppm*v.scale*.05),1,profile.length/32)-1)*32;
+  // Project the live rig to make room for ears, helmet and cab roof.
+  function clearance(mesh, bones, half) {
+    const transforms = bones.map(b => m4.mul(model,b));
+    for (let i=0; i<mesh.vc; i++) {
+      const k = i*3;
+      const q = r.project(m4.apply(transforms[mesh.seg[i]],mesh.pos[k],mesh.pos[k+1],mesh.pos[k+2]));
+      if (q) p.y = Math.min(p.y, q[1]+Math.max(0,Math.abs(q[0]-p.x)-half));
+    }
+  }
+  const half = (profile[base] >> 1)+profile[base+2];
+  clearance(pack.meshes[MESH.HAMSTER],body,half);
+  clearance(pack.meshes[ENEMIES[v.ai].prop],rig,v.ai === 13 || v.ai === 14 ? W : half);
+  for (let t=0; t<4; t++) {
+    const k = base+t*8, w = profile[k], h = profile[k+1];
+    for (let c=-1; c<=1; c++) {
+      const phase = (tick+11*(v.i ?? 0)+c*2-t*3) & 31;
+      const pulse = (FX.sweat_wave[phase]*(t+1)+2) >> 2;
+      const x = Math.trunc(p.x)+c*(profile[k+2]+(pulse>=2 ? 1 : 0))-(w >> 1);
+      const y = Math.trunc(p.y)-1-pulse-profile[k+3]-(c===0 ? 1 : 0)-h;
+      for (let row=0; row<h; row++) {
+        if (y+row < 0 || y+row >= H) continue;
+        const rule = profile[k+4+Math.min(row,3)], inset = rule >> 4, stroke = rule & 15;
+        for (let j=inset; j<w-inset; j++) {
+          if (x+j < 0 || x+j >= W) continue;
+          const i = (y+row)*W+x+j;
+          if (p.depth >= z16(r.zb[i])) continue;
+          const ink = j < inset+stroke || j >= w-inset-stroke;
+          if (ink || row < h-1 || h < 4) r.fb[i] = (r.fb[i] & 0xff000000) | (ink ? 0 : 0xffffff);
+        }
       }
     }
-  }
-}
-
-const SWEAT_HEAD = [.44,.46,.74,.74,.76,.98,1.02,1,.58,.30,.86,.84,.62,.70,.80,.96,.72];
-const SWEAT_DIR = [[-.94,-.34],[.94,-.34],[.42,-.91]];
-const SWEAT_INK = rgb24(0x1d3f78), SWEAT_FILL = rgb24(0x9fe8ff);
-
-// r_drop_px (3032-3183): union a circle and a tapered tip, sampling
-// pixel centres in quarter pixels. IDIV truncates toward zero at the tip.
-function drawDrop(r, x, y, radius, depth) {
-  const cx = nearest(x*4), cy = nearest(y*4), rad = Math.max(8, nearest(radius*4));
-  const lo = Math.max(0, (cx-rad-4) >> 2), hi = Math.min(W-1, (cx+rad+4) >> 2);
-  const end = Math.min(H-1, (cy+rad+4) >> 2);
-  for (let py = Math.max(0, (cy-2*rad-4) >> 2); py <= end; ++py) {
-    const dy = 4*py + 2 - cy;
-    const cone = dy < 0 && dy >= -2*rad-4 ? Math.trunc((2*rad + dy) / 2) : -5;
-    for (let px = lo; px <= hi; ++px) {
-      const dx = 4*px + 2 - cx, d2 = dx*dx + dy*dy, i = py*W + px;
-      if (d2 > (rad+4)**2 && Math.abs(dx) > cone+4) continue;
-      if (depth >= z16(r.zb[i])) continue;
-      const glint = dx < 0 && dy < 0 && -2*dx <= rad && -2*dy <= rad;
-      const inside = d2 <= rad*rad || Math.abs(dx) <= cone;
-      r.fb[i] = (r.fb[i] & 0xff000000) | (inside ? (glint ? 0xffffff : SWEAT_FILL) : SWEAT_INK);
-    }
-  }
-}
-
-// r_enemy_glows (3187-3339) runs after the opaque actors and before
-// foreground particles. Neither effect touches the depth buffer.
-function drawEnemyGlows(r, sim) {
-  if (sim.boss || !r.fb || !r.zb) return;
-  for (const [index, q] of sim.enemyProjs.entries()) {
-    drawRound(r, q, sim.tilt, sim.tick + (q.slot ?? q.i ?? index));
-  }
-  for (const [index, v] of sim.rivals.entries()) {
-    if (v.state !== 2 || !v.sweat) continue;
-    const [x,y,z] = rivalPosition(v, sim.tilt);
-    const p = projectFx(r, [x, y + (SWEAT_HEAD[v.ai] ?? SWEAT_HEAD[0])*v.scale, z], 120);
-    if (!p) continue;
-    const f = f32(((sim.tick + 9*(v.i ?? index)) >>> 0) % 26 * f32(1/26));
-    const reach = f32(f32(.20 + .22*f) * p.ppm), fall = f32(.10*f*f*p.ppm);
-    const radius = clamp(f32(.075 * (1 - .30*f) * p.ppm), 3.2, 8);
-    for (const [dx,dy] of SWEAT_DIR)
-      drawDrop(r, f32(p.x + f32(dx*reach)), f32(f32(p.y + f32(dy*reach)) + fall), radius, p.depth);
   }
 }
 
@@ -649,7 +672,7 @@ function castDishShadows(r, sim, hidePlayer) {
       castActor(r,rivalPosition(car,tilt),car.h,car.scale,tilt);
   }
   for (const q of sim.enemyProjs)
-    castActor(r,aboveDish(q,tilt),q.h,q.kind === 'cannon' ? .625 : .38,tilt);
+    castActor(r,q.world ?? aboveDish(q,tilt),q.h,q.kind === 'cannon' ? .625 : .38,tilt);
   if (sim.fail) {
     const [x,y,z] = sim.fail.pos, floor = trackSurface(x,z,tilt);
     const height = Math.max(0,y-floor);
@@ -701,13 +724,21 @@ export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
     r.ring(S.x, S.y, S.z, Math.max(0, S.r - 0.42), S.r - 0.22, [141, 228, 255], 0.45 * k, 28, yOf);
   }
   if (!sim.boss) drawPickups(r,pack,sim);
+  const tired = [];
   for (const v of sim.rivals) {
     if (!v.state || (v.state === 3 && (sim.tick & (v.t > .45 ? 4 : 2)))) continue;
-    for (const [i, car] of rivalCars(v).entries()) drawRival(r,pack,car,tilt,i > 0);
+    for (const [i, car] of rivalCars(v).entries()) {
+      const pose = drawRival(r,pack,car,tilt,i > 0);
+      if (pose) tired.push(pose);
+    }
   }
+  if (!sim.boss) drawBallistics(r,pack,sim);
   for (const [i,d] of sim.dust.entries()) drawDust(r,d,tilt,i);
   if (!hidePlayer) drawPlayer(r,pack,sim,equip);
-  drawEnemyGlows(r,sim);
+  if (!sim.boss) {
+    drawMuzzles(r,sim);
+    for (const pose of tired) drawSweat(r,pack,pose,sim.tick);
+  }
 }
 
 // Fit the feet to the tilted cup, including the .022 raised ribs.
