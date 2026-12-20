@@ -1,0 +1,80 @@
+// Portable game_tick and raster_render_frame. Win32 presentation, input,
+// persistence and audio output stay in the browser host. No renderer readback
+// or native process is used by this module, including for headless captures.
+import { abi, engine, layout } from './engine_data.js';
+import { TOTAL_ASSETS } from './hpk.js';
+
+export { abi };
+const { gs, fb, zb, heap } = layout;
+const slots = [abi.GS_PTR_MESHES, abi.GS_PTR_TEXTURES, abi.GS_PTR_SFX];
+const count = abi.FB_WIDTH * abi.FB_HEIGHT;
+let modulePromise;
+
+export async function createCore(pack, seed = () => Math.random() * 0x100000000) {
+  if (pack.loaded !== TOTAL_ASSETS || pack.errors.length) throw new Error('Incomplete v20 HPAK');
+  if (!modulePromise) {
+    const bytes = Uint8Array.from(atob(engine), c => c.charCodeAt(0));
+    modulePromise = WebAssembly.compile(bytes);
+  }
+  const { exports } = new WebAssembly.Instance(await modulePromise, {
+    env: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2, seed },
+  });
+  return new Core(exports, pack);
+}
+
+class Core {
+  constructor(api, pack) {
+    this.api = api;
+    this.records = pack.records;
+    const memory = api.memory;
+    memory.grow(Math.ceil(pack.bytes.length / 65536));
+    new Uint8Array(memory.buffer, heap, pack.bytes.length).set(pack.bytes);
+    this.view = new DataView(memory.buffer, gs, abi.GAMESTATE_SIZE);
+    this.state = new Uint8Array(memory.buffer, gs, abi.GAMESTATE_SIZE);
+    this.xrgb = new Uint32Array(memory.buffer, fb, count);
+    this.depth = new Uint16Array(memory.buffer, zb, count);
+    this.fb = new Uint32Array(count);
+    this.bindPointers();
+    api.game_init();
+  }
+
+  bindPointers() {
+    this.view.setBigUint64(abi.GS_PTR_FB, BigInt(fb), true);
+    this.view.setBigUint64(abi.GS_PTR_ZBUF, BigInt(zb), true);
+    for (const { kind, slot, off } of this.records) {
+      this.view.setBigUint64(slots[kind] + 8 * slot, BigInt(heap + off), true);
+    }
+  }
+
+  // The DLL fixture writer clears all process-local pointers. Only structured
+  // game state is transferred. Both renderers start from their own buffers.
+  restore(snapshot) {
+    if (snapshot.length !== this.state.length) throw new Error('GameState ABI mismatch');
+    this.state.set(snapshot);
+    this.bindPointers();
+  }
+
+  u32(offset) { return this.view.getUint32(offset, true); }
+  f32(offset) { return this.view.getFloat32(offset, true); }
+  set(offset, x) { this.view.setUint32(offset, x, true); }
+  setFloat(offset, x) { this.view.setFloat32(offset, x, true); }
+
+  step(held = 0, edge, rel) {
+    const prev = this.u32(abi.GS_INPUT_FLAGS);
+    this.set(abi.GS_INPUT_FLAGS, held);
+    this.set(abi.GS_INPUT_EDGE, edge ?? (held & ~prev));
+    this.set(abi.GS_INPUT_REL, rel ?? (prev & ~held));
+    this.api.game_tick();
+    this.set(abi.GS_FX_FLAGS, abi.FX_ALL_DEFAULT);
+  }
+
+  render() {
+    this.api.raster_render_frame();
+    const src = this.xrgb, dst = this.fb;
+    for (let i = 0; i < count; ++i) {
+      const c = src[i];
+      dst[i] = 0xff000000 | ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
+    }
+    return dst;
+  }
+}

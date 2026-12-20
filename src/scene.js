@@ -1,14 +1,14 @@
 // 3D scene assembly: hamster 8-segment rig (raster.asm skinning + r_poses), stage arena,
 // shop counter with the rigged clerk, Lord Cheekpuff, FX decals. Pure drawing, no DOM.
 import { m4, W, H } from './renderer.js';
-import { POSE, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, OMEGA_MAX, clamp, smooth, TAU } from './sim.js';
+import { POSE, TRICK, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, OMEGA_MAX, clamp, smooth, TAU } from './sim.js';
 
 export const MESH = { HAMSTER: 0, SAUCER: 1, CAGE: 2, HAND: 3, BLANKET: 4, SEED: 5, FLOWER: 6, RIBBON: 7, HEADBAND: 8,
   DRIFT: 9, TUT_LAB: 10, SHOPKEEPER: 18, BOSS_CHAIR: 19, BOSS_HAMSTER: 20, BOSS_ORB: 21, ENEMY_PROP_0: 22,
   SHOP_SPRAY: 50, SHOP_SMOKE: 51, SHOP_CURTAIN_FRAME: 52, SHOP_CURTAIN: 53,
   ENEMY_PROP_10: 54, ENEMY_PROJ_BULLET: 61, ENEMY_PROJ_CANNON: 62 };
 export const TEX = { PLAYER: 0, SAUCER: 1, RIVAL1: 3, HAND: 6, BLANKET: 7, SEED: 8, DRIFT: 12, SAUCER_LAB: 21,
-  SHOPKEEPER: 29, BOSS_HAMSTER: 30, BOSS_CHAIR: 31, ENEMY_GEAR: 39, SHOP_REVEAL_FX: 74 };
+  SHOPKEEPER: 29, BOSS_HAMSTER: 30, BOSS_CHAIR: 31, RIVAL6: 34, RIVAL9: 37, ENEMY_GEAR: 39, SHOP_REVEAL_FX: 74 };
 export const STAGES = [
   { name: '1/8 PET SHOP', mesh: 11, saucer: 22 }, { name: '2/8 CLASSROOM', mesh: 12, saucer: 23 },
   { name: '3/8 BALCONY', mesh: 13, saucer: 24 }, { name: '4/8 1999 PC DESK', mesh: 14, saucer: 25 },
@@ -22,56 +22,71 @@ export const WARDROBE = [
 ];
 const NECK = [0, 0.30, 0.19];
 
-/**
- * Hamster bone palette (model space) for a pose.
- * o: {pose, stride, strideRate, panic, tick, head:[pitch,yaw,roll], chew, driftDir}
- */
+// r_poses (raster.asm:112-186,258-261). Size and torso pivot, body
+// pitch, neck rotation and shift, then the two paw pairs. +Z is forward.
+const BALL = { size: [1.11,1.14,.70,.35], head: .34, face: [-.032,-.062],
+  front: [-.082,.120,-.102], back: [-.088,.103,.077] };
+const ACTION = {
+  [POSE.JUMP]: { size: [1.08,.82,1.03,.26], front: [.31,.145,.105], back: [.30,.140,-.155] },
+  [POSE.FRONT]: BALL,
+  [POSE.BACK]: { size: [.98,1.08,1.01,.34], torso: .025, head: -.43, face: [.059,-.018],
+    front: [.188,.270,.102], back: [.162,.223,-.148] },
+  [POSE.AXEL]: { size: [.89,.91,1,.495], pitch: -1.30899694, head: .62, face: [-.014,.022],
+    front: [-.096,.043,-.126], back: [-.108,.104,-.124] },
+  [POSE.SIDE]: { size: [.94,.93,.86,.292], head: .17, face: [-.012,-.034],
+    front: [-.055,.056,-.065], back: [-.063,.066,.046] },
+  [POSE.DASH]: { size: [.92,.81,1.30,.244], face: [0,.015],
+    front: [.028,.033,-.17], back: [.043,.057,-.215] },
+  [POSE.DRIFT]: { size: [1.04,.90,1.04,.377], pitch: .30, torso: .012, face: [-.019,0],
+    front: [.043,-.012,.118], back: [.064,.018,-.095] },
+  [POSE.ROLL]: BALL,
+  [POSE.CHARGE]: { size: [1.13,.68,.93,0], head: .115, roll: -.065, face: [-.016,-.045],
+    front: [-.020,.008,-.039], back: [-.015,.010,.061] },
+};
+
+/** Local skinning matrices for the eight segments, also used by outfits. */
 export function hamsterRig(o) {
-  const I = m4.ident();
-  const bones = [I, I, I, I, I, I, I, I];
-  const head = o.head || [0, 0, 0];
-  let hp = head[0], hy = head[1], hr = head[2];
-  const paw = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]; // FL FR BL BR offsets
-  let cheek = 1 + (o.chew || 0) * 0.18;
-  switch (o.pose) {
-    case POSE.RUN: case POSE.DASH: case POSE.DRIFT: {
-      const s = Math.sin(o.stride || 0), c = Math.cos(o.stride || 0);
-      const rate = clamp(o.strideRate || 0, 0, 16), reach = 0.077 + 0.0028 * rate;
-      paw[0] = [0, Math.max(0.051 * c, 0), s * reach]; paw[3] = [0, Math.max(0.051 * c, 0), s * reach];
-      paw[1] = [0, Math.max(-0.051 * c, 0), -s * reach]; paw[2] = [0, Math.max(-0.051 * c, 0), -s * reach];
-      if (o.pose === POSE.DASH) { hp += 0.15; }
-      break;
+  const bones = Array(8).fill(m4.ident());
+  const pose = ACTION[o.pose];
+  const [pitch,yaw,roll] = o.head ?? [0,0,0];
+  const title = o.pose === POSE.TITLE;
+  const [fy,fz] = pose?.face ?? [0,0];
+  const rotation = m4.trs(0,0,0,yaw,pitch + (title ? .62 : pose?.head ?? 0),roll + (pose?.roll ?? 0));
+  const head = m4.mul(m4.trans(0,fy,fz),m4.about(...NECK,rotation));
+  bones[1] = head;
+  bones[2] = bones[3] = o.chew ? m4.mul(head,m4.about(0,.2,.3,m4.scale(1 + .18*o.chew))) : head;
+  if (pose || title) {
+    const [x,y,z] = title ? [-.07,.17,.03] : pose.front;
+    const bank = o.pose === POSE.DRIFT ? .028 * (o.driftDir ?? 0) : 0;
+    bones[4] = m4.trans(x,y-bank,z);
+    bones[5] = m4.trans(-x,y+bank,z);
+    if (pose) {
+      const [bx,by,bz] = pose.back;
+      bones[6] = m4.trans(bx,by,bz);
+      bones[7] = m4.trans(-bx,by,bz);
+      if (pose.torso) bones[0] = m4.trans(0,pose.torso,0);
     }
-    case POSE.JUMP:          // flying squirrel: splayed limbs, zero blend
-      paw[0] = [0.07, 0.05, 0.06]; paw[1] = [-0.07, 0.05, 0.06]; paw[2] = [0.07, 0.05, -0.05]; paw[3] = [-0.07, 0.05, -0.05];
-      hp -= 0.2; break;
-    case POSE.FRONT: case POSE.SIDE:   // curled ball
-      paw[0] = [-0.05, 0.12, -0.08]; paw[1] = [0.05, 0.12, -0.08]; paw[2] = [-0.05, 0.1, 0.1]; paw[3] = [0.05, 0.1, 0.1];
-      hp += 0.45; break;
-    case POSE.ROLL:                   // r_ball: tuck the paws inside the rolling silhouette
-      paw[0] = [-0.082, 0.120, -0.102]; paw[1] = [0.082, 0.120, -0.102];
-      paw[2] = [-0.088, 0.103, 0.077]; paw[3] = [0.088, 0.103, 0.077];
-      hp += 0.34; break;
-    case POSE.BACK:          // belly exposed, arched
-      paw[0] = [0.03, 0.1, 0.05]; paw[1] = [-0.03, 0.1, 0.05]; paw[2] = [0.03, 0.08, -0.06]; paw[3] = [-0.03, 0.08, -0.06];
-      hp -= 0.5; break;
-    case POSE.AXEL: case POSE.CHARGE:  // bolt upright skater
-      paw[0] = [-0.04, 0.06, -0.12]; paw[1] = [0.04, 0.06, -0.12];
-      hp += 1.0; break;
-    case POSE.TITLE:         // seated, front paws up at the mouth
-      paw[0] = [-0.07, 0.17, 0.03]; paw[1] = [0.07, 0.17, 0.03];
-      hp += 0.62; break;
+    return bones;
+  }
+
+  // r_stride_offsets and .smear (5391-5445,5765-5776). The paw
+  // lengthens about its own centre at peak velocity, never at full reach.
+  const s = Math.sin(o.stride ?? 0), c = Math.cos(o.stride ?? 0);
+  const rate = clamp(o.strideRate ?? 0,0,16), reach = s*(.077+.0028*rate);
+  const blur = .047*rate*Math.abs(c);
+  for (let i = 0; i < 4; ++i) {
+    const step = i === 0 || i === 3 ? 1 : -1, pivot = i < 2 ? .255 : -.178;
+    const paw = m4.trans(0,Math.max(0,.051*c*step),step*reach - pivot*blur);
+    paw[10] += blur;
+    bones[4+i] = paw;
   }
   if (o.panic > 0) {
-    const t = (o.tick || 0) / 2;
-    hy += 0.036 * o.panic * Math.sin(t) * 3;
+    const time = (o.tick & 0xffff)*.5;
+    const x = .036*o.panic*Math.sin(time), y = .022*o.panic*Math.cos(time);
+    bones[1] = m4.mul(m4.trans(x,0,0),head);
+    bones[2] = m4.mul(m4.trans(x,y,0),bones[2]);
+    bones[3] = m4.mul(m4.trans(x,-y,0),bones[3]);
   }
-  let headM = m4.about(NECK[0], NECK[1], NECK[2], m4.mul(m4.mul(m4.rotY(hy), m4.rotX(hp)), m4.rotZ(hr)));
-  if (o.pose === POSE.ROLL) headM = m4.mul(m4.trans(0, -0.032, -0.062), headM);
-  bones[1] = headM;
-  const ch = m4.about(0, 0.2, 0.3, m4.scale(cheek, cheek, cheek));
-  bones[2] = m4.mul(headM, ch); bones[3] = m4.mul(headM, ch);
-  for (let k = 0; k < 4; k++) bones[4 + k] = m4.trans(paw[k][0], paw[k][1], paw[k][2]);
   return bones;
 }
 
@@ -95,28 +110,140 @@ export function drawHamster(r, pack, model, rig, texSlot, equip = 0, opts = {}) 
   }
 }
 
-// Soft contact shadow conformed to the bowl (12-gon fan).
-export function shadowOnDish(r, a, rr, tilt, radius, alpha) {
-  if (alpha <= 0.01) return;
-  const c = trackPoint(a, rr, tilt);
-  const ring = [];
-  const x0 = rr * Math.cos(a), z0 = rr * Math.sin(a);
-  for (let i = 0; i < 12; i++) {
-    const t = i / 12 * TAU;
-    const x = x0 + Math.cos(t) * radius, z = z0 + Math.sin(t) * radius;
-    const rp = Math.hypot(x, z), ap = Math.atan2(z, x);
-    const q = trackPoint(ap, Math.min(rp, SAUCER_R), tilt);
-    ring.push([q[0], q[1] + 0.012, q[2]]);
+// Native INK_CUP lives in the tag byte. Web pixels need that byte for
+// opacity, so retain the depth of newly visible dish pixels per renderer.
+const dishDepth = new WeakMap();
+function dim(pixel, amount) {
+  const k = 256 - amount;
+  return (pixel & 0xff000000) | (((pixel & 0xff00ff) * k >>> 8) & 0xff00ff) |
+    (((pixel & 0xff00) * k >>> 8) & 0xff00);
+}
+
+// Clip the caster box to the near plane before rounding its footprint to
+// pixel centres (raster.asm:7249-7326, 7481-7504).
+function shadowBounds(r, x, lo, z, hi, radius) {
+  const corners = [];
+  let left = W, right = 0, top = H, bottom = 0;
+  function cover(x, y, w) {
+    const u = r.cx + r.focal*x/w, v = r.cy - r.focal*y/w;
+    left = Math.min(left,u); right = Math.max(right,u);
+    top = Math.min(top,v); bottom = Math.max(bottom,v);
   }
-  r.drawPoly(ring, [0, 0, 0], alpha, { zbias: 0.03 });
+  for (let k = 0; k < 8; ++k) {
+    const p = m4.apply(r.view, x + (k&1 ? radius : -radius), k&4 ? hi : lo, z + (k&2 ? radius : -radius));
+    corners.push(p);
+    if (p[2] >= NEAR) cover(...p);
+  }
+  for (let k = 0; k < 8; ++k) {
+    const p = corners[k];
+    if (p[2] >= NEAR) continue;
+    for (let bit = 1; bit <= 4; bit *= 2) {
+      const q = corners[k ^ bit];
+      if (q[2] <= NEAR) continue;
+      const t = (NEAR - p[2]) / (q[2] - p[2]);
+      cover(p[0] + t*(q[0]-p[0]), p[1] + t*(q[1]-p[1]), NEAR);
+    }
+  }
+  return [Math.max(0,nearest(left)), Math.min(W,nearest(right)), Math.max(0,nearest(top)), Math.min(H,nearest(bottom))];
+}
+
+// Reconstruct visible pixel centres from the raster's camera and depth.
+// The Q8 attenuation compounds on overlap without changing any Z sample.
+function contactCast(r, [x,y,z], radius, alpha, tilt = null, target = null) {
+  if (!r.fb || !r.zb || !r.view || !(radius > 0 && alpha > 0)) return;
+  const c = Math.cos(tilt), s = Math.sin(tilt), depth = dishDepth.get(r);
+  const cup = tilt !== null && x*x + ((z + 1.0584*s) / c)**2 <= 17.6401;
+  const low = Math.max(cup ? .45 : -.05, y - 2.5);
+  if (low >= y + .15) return;
+  const [left,right,top,bottom] = shadowBounds(r,x,low,z,y+.15,radius);
+  const v = r.view, eye = r.eye, r2 = radius*radius;
+  for (let py = top; py < bottom; ++py) {
+    const b = (r.cy - py - .5) / r.focal;
+    for (let px = left; px < right; ++px) {
+      const i = py*W + px, w = r.zb[i];
+      if (w < NEAR || w > FAR || (cup && depth && depth[i] !== w)) continue;
+      const d = Z_MUL / (Z_BIAS - z16(w));
+      const a = (px + .5 - r.cx) / r.focal;
+      const wx = eye[0] + d*(v[8] + a*v[0] + b*v[4]);
+      const wy = eye[1] + d*(v[9] + a*v[1] + b*v[5]);
+      const wz = eye[2] + d*(v[10] + a*v[2] + b*v[6]);
+      const dy = y - wy, dx = wx - x, dz = wz - z, d2 = dx*dx + dz*dz;
+      if (dy < -.135 || dy >= 2.5 || d2 >= r2) continue;
+      // v20: cup .065 -> .095, bed .045 -> .070, lift -.10 -> -.135.
+      if (cup) {
+        const ly = (wy-.9)*c - wz*s, lz = wz*c + (wy-.9)*s;
+        if (ly + .095 < .060*(wx*wx + lz*lz)) continue;
+      } else if (tilt !== null && Math.abs(wy) > .070) continue;
+      const t = d2 / r2;
+      if (target) {
+        // BO_PHASE 0: a contracting ring and a notched tangent chevron.
+        const across = Math.abs(dx*target[1] - dz*target[0]);
+        const edge = dx*target[0] + dz*target[1] + 1.42*across;
+        if (t < .48 && (across > .41 || edge > .57 || edge < .09)) continue;
+        r.fb[i] = (r.fb[i] & 0xff000000) | rgb24(t >= .48 && t < .74 ? 0xffce5d : 0x68152a);
+      } else {
+        const amount = Math.trunc(256 * alpha * (1 - .4*Math.max(0,dy)) * (1 - t*t));
+        if (amount > 0) r.fb[i] = dim(r.fb[i], amount);
+      }
+    }
+  }
+}
+
+// r_saucer_shadow (7509-7599) projects the lip along the key light
+// before the dish is submitted. Its floor band remains .045 m in v20.
+function saucerShadow(r, tilt) {
+  const v = r.view, eye = r.eye, c = Math.cos(tilt), s = Math.sin(tilt);
+  for (let py = 0; py < H; py++) {
+    const b = (r.cy - py - .5) / r.focal;
+    for (let px = 0; px < W; px++) {
+      const i = py*W + px, w = r.zb[i];
+      if (w < NEAR || w > FAR) continue;
+      const a = (px + .5 - r.cx) / r.focal;
+      const d = Z_MUL / (Z_BIAS - z16(w));
+      const y = eye[1] + d*(v[9] + a*v[1] + b*v[5]);
+      if (Math.abs(y) > .045) continue;
+      const x = eye[0] + d*(v[8] + a*v[0] + b*v[4]);
+      const z = eye[2] + d*(v[10] + a*v[2] + b*v[6]);
+      const lz = (z + 1.0584*s)/c, lx = x + .32*(.9 + 1.0584*c + lz*s);
+      const edge = (18.8356 - (lx*lx + lz*lz)) * .42517007;
+      if (edge <= 0) continue;
+      const foot = Math.max(0, 1 - (x*x + z*z)*.390625);
+      r.fb[i] = dim(r.fb[i], nearest(93*Math.min(1,edge) + 80*foot*foot));
+    }
+  }
+}
+
+function castActor(r, point, h, scale, tilt, direction = null) {
+  const radius = .42 * clamp(scale,.38,1.55) * (1 - .08 * clamp(h,0,2.5));
+  let target = null;
+  if (direction) {
+    const length = Math.hypot(...direction) * radius;
+    target = [direction[0]/length, direction[1]/length];
+  }
+  contactCast(r,point,radius,.72,tilt,target);
+}
+
+// Keep the polar helper for callers that provide an explicit radius.
+export function shadowOnDish(r, a, rr, tilt, radius, alpha) {
+  if (alpha <= .01) return;
+  const c = trackPoint(a,rr,tilt);
+  contactCast(r,c,radius,alpha,tilt);
   return c;
 }
 
 export function drawStage(r, pack, stage, sim) {
-  const map = pack.meshes[stage.mesh];
+  const map = pack.meshes[stage.mesh], tilt = sim?.tilt ?? .28;
   r.drawMesh(map, { tex: pack.textures[map.tex], model: m4.trans(0, 1.04, 0) });
-  const saucer = m4.mul(m4.mul(m4.trans(0, 0.9, 0), m4.rotX(-(sim ? sim.tilt : 0.28))), m4.rotY(-(sim ? sim.saucerAngle : 0)));
-  r.drawMesh(pack.meshes[MESH.SAUCER], { tex: pack.textures[stage.saucer], model: saucer });
+  const saucer = m4.mul(m4.trs(0, .9, 0, 0, -tilt), m4.rotY(-(sim?.saucerAngle ?? 0)));
+  let depth;
+  if (r.zb && r.fb && pack.meshes[MESH.SAUCER]) {
+    saucerShadow(r, tilt);
+    depth = dishDepth.get(r);
+    if (!depth) dishDepth.set(r, depth = new Float32Array(W*H));
+    depth.set(r.zb);
+  }
+  r.drawMesh(pack.meshes[MESH.SAUCER], { tex: pack.textures[stage.saucer] ?? pack.textures[TEX.SAUCER], model: saucer });
+  if (depth) for (let i = 0; i < depth.length; i++) depth[i] = r.zb[i] < depth[i] ? r.zb[i] : 0;
 }
 
 export const SLUMP_ORIGIN = [0, 0, -5.30];
@@ -129,6 +256,14 @@ export function slumpMesh(mesh, tick) {
     m4.trans(0, -.30, -.19));
   const paw = m4.mul(m4.trs(.114+.142*u, .302-.15*u, .354-.056*u, 0, -.35+.96*u),
     m4.mul(m4.scale(1, 1.12, 1.24), m4.trans(-.15, -.024, -.257)));
+  return seatedMesh(mesh, head, paw);
+}
+
+// raster.asm:5811-5945. During the shop idle the forepaws follow the
+// skull. The game-over animation supplies independent hanging wrists.
+function seatedMesh(mesh, head, wrist, nod = 0) {
+  const seatY = wrist ? .016 : .099, seatZ = wrist ? .351 : .271;
+  const footX = wrist ? .001 : .038, footZ = wrist ? .440 : .32125;
   const pos = new Float32Array(mesh.pos.length), nrm = new Float32Array(mesh.nrm.length);
   for (let i = 0; i < mesh.vc; i++) {
     const j = 3*i, seg = mesh.seg[i], y = mesh.pos[j+1], z = mesh.pos[j+2];
@@ -140,21 +275,30 @@ export function slumpMesh(mesh, tick) {
     for (let normal = 0; normal <= 1; normal++) {
       const src = normal ? mesh.nrm : mesh.pos, dst = normal ? nrm : pos;
       const a = src[j], b = src[j+1], c = src[j+2], w = 1-normal;
-      const hx = 1.17*a, hy = .77*b+.65*c+w*(.016+.89*tail), hz = -.77*b+.635*c+w*(.351-.87*tail);
+      const hx = 1.17*a, hy = .77*b+.65*c+w*(seatY+.89*tail), hz = -.77*b+.635*c+w*(seatZ-.87*tail);
       let x, y1, z1;
       if (seg >= 6) {
-        x = sign*(1.08*sign*a+.18*c+w*.001);
+        x = sign*(1.08*sign*a+.18*c+w*footX);
         y1 = normal ? b : Math.max(0, (b-.01)*(9.25*z+2.5075));
-        z1 = -.21*sign*a+.93*c+w*.440;
+        z1 = -.21*sign*a+.93*c+w*footZ;
       } else {
-        const m = seg >= 4 ? paw : head;
-        const px = seg >= 4 ? sign*a : a+bib*((.54+2.02*w*b)*a-a);
-        const py = seg >= 4 ? b : b+bib*(.57*b+.78*c-w*.122-b);
-        const pz = seg >= 4 ? c : c+bib*(-.60*b+.37*c+w*.32485-c);
+        const hanging = seg >= 4 && !!wrist, m = hanging ? wrist : head;
+        let px, py, pz;
+        if (seg < 4) {
+          px = a+bib*((.54+2.02*w*b)*a-a);
+          py = b+bib*(.57*b+.78*c+w*(-.122+.017*nod)-b);
+          pz = c+bib*(-.60*b+.37*c+w*.32485-c);
+        } else if (hanging) {
+          px = sign*a; py = b; pz = c;
+        } else {
+          px = sign*(.75*sign*a+.94*b-.11*c-w*.05015);
+          py = .28*b+.48*c+w*(-.0782+.037*nod);
+          pz = -1.30*b+.125*c+w*.416;
+        }
         x = m[0]*px + m[1]*py + m[2]*pz + w*m[3];
         y1 = m[4]*px + m[5]*py + m[6]*pz + w*m[7];
         z1 = m[8]*px + m[9]*py + m[10]*pz + w*m[11];
-        if (seg >= 4) x *= sign;
+        if (hanging) x *= sign;
       }
       dst[j] = x + (hx-x)*blend;
       dst[j+1] = y1 + ((normal ? hy : Math.max(0,hy))-y1)*blend;
@@ -167,7 +311,7 @@ export function slumpMesh(mesh, tick) {
 export function drawGameOver(r, pack, stage, sim, equip, tick) {
   drawStage(r, pack, stage, sim);
   const [x, y, z] = SLUMP_ORIGIN;
-  for (let i = 0; i < 6; i++) r.disc(x, y, z, .42-.038*i, [0,0,0], .14, 24);
+  castActor(r,SLUMP_ORIGIN,0,1,sim.tilt);
   const model = m4.mul(m4.trs(x, y, z, Math.PI), m4.scale(1.05, .88, .99));
   const coat = equip.coat ? 39 + equip.coat : TEX.PLAYER;
   r.drawMesh(slumpMesh(pack.meshes[MESH.HAMSTER], tick), { tex: pack.textures[coat], model });
@@ -195,9 +339,21 @@ const RIDERS = [
   [-1.320, .192, .139,   .810, .770, .413,   .000, .122, -.268,   .026, .226, .118,   .000, .000, .000], // 16
 ];
 
+// raster.asm:5097-5154. Both clocks count down. At impact the first
+// 35% of the swing has elapsed and the free paw starts to relax.
+function chopPose(v) {
+  if (!(v.meleeT > 0)) {
+    const wind = smooth(1 - (v.fireCd ?? .36) / .36);
+    return [.30 - 2.60 * wind, -.20 * wind];
+  }
+  const s = Math.max(0, 1 - v.meleeT / .30);
+  const hit = Math.min(1, s / .35) ** 2, settle = clamp((s - .35) / .65, 0, 1);
+  return [-2.30 + 2.92 * hit - .32 * settle, (-.20 + .54 * hit) * (1 - settle)];
+}
+
 function rivalRig(v, spec, coach) {
   const rig = Array(8).fill(m4.ident());
-  const beat = Math.sin(v.stride), lift = Math.cos(v.stride);
+  const beat = Math.sin(v.stride ?? 0), lift = Math.cos(v.stride ?? 0);
   const seat = RIDERS[v.ai - 5];
   if (seat) {
     const [pitch,y,z, sx,sy,sz, look,hy,hz, x1,y1,z1, x2,y2,z2] = seat;
@@ -225,8 +381,14 @@ function rivalRig(v, spec, coach) {
     return rig;
   }
   if (v.state === 3) return rig;
+  // raster.asm:5064-5156, 5213-5260. The punch peaks at 1/4 of the
+  // 220 ms jab. The other hand guards and the whole spine turns with it.
+  const jab = v.ai === 3 && v.meleeT > 0
+    ? Math.max(0, Math.sin(Math.PI * Math.sqrt(Math.max(0, 1 - v.meleeT / .22)))) : 0;
+  const [chop, lean] = v.ai === 4 ? chopPose(v) : [0, 0];
   if (spec.biped || spec.handstand) {
-    const spine = spec.handstand ? m4.trs(0, 0.485, -0.277, 0, 1.43) : m4.trs(0, 0.225, 0.193, 0, -0.78);
+    const spine = spec.handstand ? m4.trs(0, .485, -.277, 0, 1.43) :
+      m4.trs(0, .225, .193, (v.hand ? -.24 : .24) * jab, -.78 + lean);
     rig[0] = rig[1] = rig[2] = rig[3] = spine;
   } else if (v.ai > 1) return rig;
 
@@ -239,15 +401,13 @@ function rivalRig(v, spec, coach) {
     const arm = v.ai === 2 ? 0.124 * beat : 0;
     rig[4] = m4.trans(0, 0.368, arm);
     rig[5] = m4.trans(0, 0.368, -arm);
-    if (v.meleeT > 0) {
-      const phase = Math.PI * v.meleeT / (v.ai === 3 ? 0.20 : 0.32);
-      const reach = spec.reach * Math.sin(phase);
-      if (v.ai === 3) rig[4 + v.hand] = m4.trans(0, 0.368, reach);
-      else {
-        const cut = Math.sin(phase) * Math.cos(phase);
-        const wrist = m4.about(-0.155, 0.025, 0.254, m4.rotX(1.60 * cut));
-        rig[5] = m4.mul(m4.trans(0, 0.368 - 0.15 * cut, reach), wrist);
-      }
+    if (jab > 0) {
+      rig[v.hand ? 5 : 4] = m4.trans(0, .368 + .05 * jab, .42 * jab);
+      rig[v.hand ? 4 : 5] = m4.trans(0, .368, -.06 * jab);
+    } else if (v.ai === 4) {
+      // R * (vertex + base - shoulder) + shoulder, including the blade.
+      rig[5] = m4.mul(m4.trs(-.155, .47, .13, 0, chop), m4.trans(.155, -.102, -.13));
+      rig[4] = m4.trans(0, .368 - .03 * chop, 0);
     }
   }
   return rig;
@@ -256,24 +416,163 @@ function rivalRig(v, spec, coach) {
 // Tire depth plus clearance over the curved surface, in local bind units.
 const AXLE_LIFT = [0,0,0,0,0, .215,.442,.307, 0,0, .352,.403,.262,.327,.350,.265,.340];
 
+// raster.asm:886-899, 3344-3427. The second crew member is rigidly
+// attached to the car frame. Both forepaws grip the gun on the gear mesh.
+function drawPassenger(r, pack, car, truck) {
+  const seat = truck ? m4.trs(0, .30, -.96, 0, 0, 0, .66) : m4.trs(-.22, 0, -.32, -Math.PI/2, 0, 0, .86);
+  const spine = truck ? m4.trs(0, .225, .193, 0, -.78) : m4.trs(0, .10, .08, 0, -.45);
+  const [x, y, z] = truck ? [-.041, .64, .32] : [-.06, .24, .16];
+  const bones = [spine, spine, spine, spine, m4.trans(x,y,z), m4.trans(-x,y,z), m4.ident(), m4.ident()];
+  r.drawMesh(pack.meshes[MESH.HAMSTER], {
+    tex: pack.textures[truck ? TEX.RIVAL6 : TEX.RIVAL9], model: m4.mul(car, seat), bones,
+  });
+}
+
 export function drawRival(r, pack, v, tilt, coach = false) {
   const P = rivalPosition(v, tilt), spec = ENEMIES[v.ai];
+  const scale = v.scale > 0 ? v.scale : 1, spin = v.spin ?? 0;
   const yaw = (spec.reverse ? 0 : Math.PI) - v.a;
   const bank = Math.atan(CUP_SLOPE * v.r) * (spec.reverse ? 1 : -1);
-  let model = m4.mul(m4.trs(...P, 0, -tilt), m4.trs(0, 0, 0, yaw, 0, bank, v.scale));
+  let model = m4.mul(m4.trs(...P, 0, -tilt), m4.trs(0, 0, 0, yaw, 0, bank, scale));
   if (v.state === 3) {
-    model = m4.mul(model, m4.trs(0, 0, 0, v.spin, 0, Math.PI / 2 + 0.18 * Math.sin(v.spin)));
-    model = m4.mul(m4.trans(0, 0.25 * v.scale, 0), m4.mul(model, m4.trans(0, -0.25, 0)));
+    model = m4.mul(model, m4.trs(0, 0, 0, spin, 0, Math.PI / 2 + 0.18 * Math.sin(spin)));
+    model = m4.mul(m4.trans(0, 0.25 * scale, 0), m4.mul(model, m4.trans(0, -0.25, 0)));
+  } else if (v.ai === 9) {
+    // One forward somersault per hop around the lane-local pivot (4958-4978).
+    model = m4.mul(model, m4.about(0, .34, 0, m4.rotX(spin)));
   } else if (AXLE_LIFT[v.ai]) {
-    if (pack.meshes[v.prop] && pack.textures[TEX.ENEMY_GEAR]?.w === 512)
+    if (pack.meshes[spec.prop] && pack.textures[TEX.ENEMY_GEAR]?.w === 512)
       model = m4.mul(model, m4.trans(0, AXLE_LIFT[v.ai], 0));
-    if (v.ai === 6) model = m4.mul(model, m4.trs(0, 0, 0, v.spin, -0.42));
-    else if (v.ai === 11) model = m4.mul(model, m4.rotZ(-0.28 / v.r));
+    if (v.ai === 6) model = m4.mul(model, m4.trs(0, 0, 0, spin, -0.42));
+    else if (v.ai === 11) model = m4.mul(model, m4.trs(0, 0, 0, spin, 0, -0.28 / v.r));
   }
   const body = rivalRig(v, spec, coach);
-  const rig = AXLE_LIFT[v.ai] ? [m4.ident(), ...body.slice(1)] : body;
-  r.drawMesh(pack.meshes[MESH.HAMSTER], { tex: pack.textures[v.skin], model, bones: body });
-  r.drawMesh(pack.meshes[v.prop], { tex: pack.textures[TEX.ENEMY_GEAR], model, bones: rig });
+  // SEG_TORSO is identity on all mounted props, including the elder's cane.
+  const rig = RIDERS[v.ai - 5] ? [m4.ident(), ...body.slice(1)] : body;
+  r.drawMesh(pack.meshes[MESH.HAMSTER], { tex: pack.textures[v.skin] ?? pack.textures[TEX.RIVAL1], model, bones: body });
+  r.drawMesh(pack.meshes[spec.prop], { tex: pack.textures[TEX.ENEMY_GEAR], model, bones: rig });
+  if (v.ai === 13 || v.ai === 14) drawPassenger(r, pack, model, v.ai === 14);
+}
+
+// The JS raster stores view distance and little-endian RGBA. Convert at
+// the effect boundary to the Z16 and XRGB conventions of raster.asm.
+const NEAR = .15, FAR = 140, Z_BIAS = 65534 * FAR / (FAR - NEAR), Z_MUL = NEAR * Z_BIAS;
+const f32 = Math.fround;
+function nearest(x) { // CVTSS2SI rounds ties to even.
+  const n = Math.floor(x);
+  return x - n === .5 ? n + (n & 1) : Math.round(x);
+}
+function z16(z) {
+  return z > FAR ? 65535 : Math.max(0, nearest(f32(Z_BIAS - Z_MUL / z)));
+}
+function rgb24(hex) {
+  return ((hex & 255) << 16) | (hex & 0xff00) | (hex >>> 16);
+}
+function addLight(pixel, color, strength) {
+  const r = Math.min(255, (pixel & 255) + (color[0] * strength >> 8));
+  const g = Math.min(255, (pixel >> 8 & 255) + (color[1] * strength >> 8));
+  const b = Math.min(255, (pixel >> 16 & 255) + (color[2] * strength >> 8));
+  return (pixel & 0xff000000) | (b << 16) | (g << 8) | r;
+}
+
+// r_project_px (2849-2885) uses the longest projected basis vector,
+// including a shifted principal point. Mesh depth rounds, sprites truncate.
+function projectFx(r, point, bias) {
+  const p = r.project(point);
+  if (!p || p[2] < NEAR || p[2] > FAR) return null;
+  const v = r.view;
+  let basis2 = 0;
+  for (let i = 0; i < 3; ++i) {
+    const x = v[i]*r.focal + v[8+i]*(r.cx-W/2);
+    const y = -v[4+i]*r.focal + v[8+i]*(r.cy-H/2);
+    basis2 = Math.max(basis2, x*x + y*y);
+  }
+  const z = f32(Z_BIAS - Z_MUL / p[2]);
+  return { x: f32(p[0]), y: f32(p[1]), depth: Math.max(0, Math.trunc(z) - bias),
+    ppm: f32(Math.sqrt(basis2) / p[2]) };
+}
+
+// Ring, hot core, dark stroke and additive RGB, indexed by EP_ACTIVE >> 8.
+const ORB_COLORS = {
+  1:  [0x6ff4ff, 0xffffff, 0x003a6a, [60,214,255]],
+  12: [0xff6ae6, 0xffffff, 0x55004a, [255,70,236]],
+  13: [0xffe64a, 0xffffff, 0x6a3a00, [255,170,34]],
+  14: [0xffb436, 0xfffbe0, 0x642800, [255,128,20]],
+  15: [0xff4a14, 0xfff2a8, 0x5a0a00, [255,72,16]],
+};
+
+// r_orb_px (2890-3026). All four squared distances use 1/16 px².
+function drawRound(r, q, tilt, tick) {
+  const point = aboveDish(q,tilt);
+  const p = projectFx(r, point, 48);
+  if (!p) return;
+  const shell = q.kind === 'cannon', phase = tick & 7;
+  const radius = clamp(f32(p.ppm * f32(shell ? .24 : .13)), 3, 14);
+  const halo = f32(radius * f32((shell ? 2 : 2.25) + .09 * Math.min(phase, 8-phase)));
+  const sq = d => nearest(16 * f32(d*d));
+  const core2 = sq(f32(radius*f32(.52))), ring2 = sq(radius), edge2 = sq(f32(radius+1.25)), halo2 = sq(halo);
+  const span = Math.max(1, halo2 - ring2);
+  const colors = shell ? ORB_COLORS[15] : ORB_COLORS[q.type] ?? ORB_COLORS[13];
+  const ring = rgb24(colors[0]), core = rgb24(colors[1]), edge = rgb24(colors[2]);
+  const cx = nearest(p.x), cy = nearest(p.y), size = nearest(halo) + 1;
+  for (let y = Math.max(0,cy-size); y <= Math.min(H-1,cy+size); y++) {
+    const dy2 = (y-cy) ** 2;
+    for (let x = Math.max(0,cx-size); x <= Math.min(W-1,cx+size); x++) {
+      const d2 = 16 * ((x-cx) ** 2 + dy2), i = y*W+x;
+      if (d2 >= halo2 || p.depth >= z16(r.zb[i])) continue;
+      const color = r.fb[i];
+      if (d2 <= edge2) {
+        r.fb[i] = (color & 0xff000000) | (d2 <= core2 ? core : d2 <= ring2 ? ring : edge);
+      } else {
+        const k = Math.trunc((halo2-d2) * 256 / span);
+        r.fb[i] = addLight(color, colors[3], k*k >> 8);
+      }
+    }
+  }
+}
+
+const SWEAT_HEAD = [.44,.46,.74,.74,.76,.98,1.02,1,.58,.30,.86,.84,.62,.70,.80,.96,.72];
+const SWEAT_DIR = [[-.94,-.34],[.94,-.34],[.42,-.91]];
+const SWEAT_INK = rgb24(0x1d3f78), SWEAT_FILL = rgb24(0x9fe8ff);
+
+// r_drop_px (3032-3183): union a circle and a tapered tip, sampling
+// pixel centres in quarter pixels. IDIV truncates toward zero at the tip.
+function drawDrop(r, x, y, radius, depth) {
+  const cx = nearest(x*4), cy = nearest(y*4), rad = Math.max(8, nearest(radius*4));
+  const lo = Math.max(0, (cx-rad-4) >> 2), hi = Math.min(W-1, (cx+rad+4) >> 2);
+  const end = Math.min(H-1, (cy+rad+4) >> 2);
+  for (let py = Math.max(0, (cy-2*rad-4) >> 2); py <= end; ++py) {
+    const dy = 4*py + 2 - cy;
+    const cone = dy < 0 && dy >= -2*rad-4 ? Math.trunc((2*rad + dy) / 2) : -5;
+    for (let px = lo; px <= hi; ++px) {
+      const dx = 4*px + 2 - cx, d2 = dx*dx + dy*dy, i = py*W + px;
+      if (d2 > (rad+4)**2 && Math.abs(dx) > cone+4) continue;
+      if (depth >= z16(r.zb[i])) continue;
+      const glint = dx < 0 && dy < 0 && -2*dx <= rad && -2*dy <= rad;
+      const inside = d2 <= rad*rad || Math.abs(dx) <= cone;
+      r.fb[i] = (r.fb[i] & 0xff000000) | (inside ? (glint ? 0xffffff : SWEAT_FILL) : SWEAT_INK);
+    }
+  }
+}
+
+// r_enemy_glows (3187-3339) runs after the opaque actors and before
+// foreground particles. Neither effect touches the depth buffer.
+function drawEnemyGlows(r, sim) {
+  if (sim.boss || !r.fb || !r.zb) return;
+  for (const [index, q] of sim.enemyProjs.entries()) {
+    drawRound(r, q, sim.tilt, sim.tick + (q.slot ?? q.i ?? index));
+  }
+  for (const [index, v] of sim.rivals.entries()) {
+    if (v.state !== 2 || !v.sweat) continue;
+    const [x,y,z] = rivalPosition(v, sim.tilt);
+    const p = projectFx(r, [x, y + (SWEAT_HEAD[v.ai] ?? SWEAT_HEAD[0])*v.scale, z], 120);
+    if (!p) continue;
+    const f = f32(((sim.tick + 9*(v.i ?? index)) >>> 0) % 26 * f32(1/26));
+    const reach = f32(f32(.20 + .22*f) * p.ppm), fall = f32(.10*f*f*p.ppm);
+    const radius = clamp(f32(.075 * (1 - .30*f) * p.ppm), 3.2, 8);
+    for (const [dx,dy] of SWEAT_DIR)
+      drawDrop(r, f32(p.x + f32(dx*reach)), f32(f32(p.y + f32(dy*reach)) + fall), radius, p.depth);
+  }
 }
 
 // r_dust_cells, one bit per pixel. The second paw mirrors the 15x11 cutout.
@@ -284,58 +583,116 @@ const ROLL_DUST = [
   [0x0070, 0x00f8, 0x18f0, 0x3cc2, 0x3cf0, 0x187e, 0x001e, 0x010c, 0x1800, 0x1000],
   [0, 0x000c, 0x040c, 0x0c00, 0x0800, 0x0020, 0x0018, 0x2008],
 ];
-function drawRollDust(r, d) {
-  const P = r.project([d.x, d.y, d.z]);
-  if (!P) return;
-  const scale = clamp(Math.round(4.88 / P[2]), 1, 2);
-  const rows = ROLL_DUST[d.life > 0.315 ? 0 : d.life > 0.255 ? 1 : d.life > 0.165 ? 2 : d.life > 0.085 ? 3 : 4];
-  const alpha = Math.min(1, d.life * 10), ink = [245, 230, 202];
-  for (let j = 0; j < rows.length; j++) {
-    for (let bits = rows[j], i = 0; bits; i++, bits >>= 1) {
+// r_particles (6944-7165). The horizontal step also mirrors the
+// second sample of a doubled pixel. Test each sample against Z separately.
+function drawDust(r, d, tilt, index) {
+  if (!r.zb || !r.fb || d.life <= 0) return;
+  const point = d.x != null ? [d.x,d.y,d.z] : trackPoint(d.a,Math.min(d.r,SAUCER_R-.02),tilt);
+  if (d.x == null) point[1] += .09;
+  const p = r.project(point);
+  if (!p || p[2] > FAR) return;
+  const cx = nearest(p[0]), cy = nearest(p[1]), depth = z16(p[2]);
+  const scale = clamp(nearest(f32(4.88/p[2])),1,2);
+  const step = (d.paw ?? (index & 1)) > 0 ? -1 : 1;
+  const rows = ROLL_DUST[d.life > .315 ? 0 : d.life > .255 ? 1 : d.life > .165 ? 2 : d.life > .085 ? 3 : 4];
+  const alpha = Math.min(256,nearest(f32(d.life*2560))), inv = 256-alpha;
+  for (let j = 0; j < rows.length; ++j) {
+    for (let bits = rows[j], i = 0; bits; ++i, bits >>= 1) {
       if (!(bits & 1)) continue;
-      const x = Math.round(P[0]) + (7 - i) * d.paw * scale, y = Math.round(P[1]) + (j - 5) * scale;
-      if (x >= 0 && x < W && y >= 0 && y < H && P[2] < r.zb[y * W + x]) r.rect(x, y, scale, scale, ink, alpha);
+      const x = cx + (i-7)*scale*step, y = cy + (j-5)*scale;
+      for (let dy = 0; dy < scale; ++dy) for (let dx = 0; dx < scale; ++dx) {
+        const u = x + step*dx, v = y + dy, at = v*W + u;
+        if (u < 0 || u >= W || v < 0 || v >= H || depth >= z16(r.zb[at])) continue;
+        const color = r.fb[at];
+        const red = ((color & 255)*inv + 245*alpha) >> 8;
+        const green = ((color >> 8 & 255)*inv + 230*alpha) >> 8;
+        const blue = ((color >> 16 & 255)*inv + 202*alpha) >> 8;
+        r.fb[at] = (color & 0xff000000) | (blue << 16) | (green << 8) | red;
+      }
     }
   }
 }
 
-/** Everything that rides on the dish: shadows, dust, seeds, rivals, player, FX. */
-export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
-  const tilt = sim.tilt, p = sim.p;
-  // flat paw dust (dithered pale discs on the dish)
-  for (const d of sim.dust) {
-    if (d.paw) { drawRollDust(r, d); continue; }
-    const k = d.life / d.max, P = trackPoint(d.a, Math.min(d.r, SAUCER_R - 0.02), tilt);
-    r.disc(P[0], P[1] + 0.015, P[2], 0.05 + (1 - k) * 0.08, [236, 226, 204], 0.35 * k, 8, 0.03);
+function aboveDish(obj, tilt) {
+  const p = trackPoint(obj.a, obj.r, tilt);
+  p[1] += obj.h;
+  return p;
+}
+
+// r_seeds pass 0 dispatches to r_boss while the boss is active.
+function bossShadows(r, B, tilt) {
+  const floor = trackSurface(B.x,B.z,tilt);
+  const height = Math.max(0, B.y - floor - .762);
+  castActor(r,[B.x,floor+height,B.z],height,1.55,tilt);
+  for (const o of B.orbs) {
+    if (o.phase === 0) {
+      const aim = trackPoint(o.a,o.r,tilt), sign = o.av < 0 ? -1 : 1;
+      aim[1] += .5;
+      const tangent = [-Math.sin(o.a)*sign, Math.cos(o.a)*Math.cos(tilt)*sign];
+      castActor(r,aim,.5,.625 + .5*(1 - o.age/54),tilt,tangent);
+    }
+    const [x,y,z] = o.pos;
+    castActor(r,o.pos,y - trackSurface(x,z,tilt),.625,tilt);
   }
-  // seeds
-  for (const s of sim.seeds) {
-    const P = trackPoint(s.a, s.r, tilt);
-    shadowOnDish(r, s.a, s.r, tilt, 0.09, 0.3);
-    const m = m4.mul(m4.trans(P[0], P[1] + s.h - 0.18 + 0.03, P[2]), m4.rotY(sim.tick * 0.06 + s.a));
-    r.drawMesh(pack.meshes[MESH.SEED], { tex: pack.textures[TEX.SEED], model: m, ambient: 0.87 });
-  }
-  // rivals
+}
+
+// Before drawing any actors the Z buffer contains only the receivers.
+// Approach shadows are at the *landing* radius, even for trailing cars.
+function castDishShadows(r, sim, hidePlayer) {
+  const tilt = sim.tilt;
+  if (sim.boss) bossShadows(r,sim.boss,tilt);
+  else for (const s of sim.seeds) castActor(r,aboveDish(s,tilt),s.h,.38,tilt);
   for (const v of sim.rivals) {
-    if (v.state === 0) continue;
-    const cars = rivalCars(v);
-    const targets = v.state === 1 ? rivalCars({ ...v, r: v.lane }) : null;
-    for (const [i, car] of cars.entries()) {
-      const shadow = targets ? targets[i] : car.flight || car;
-      if (shadow.r <= SAUCER_R) shadowOnDish(r, shadow.a, shadow.r, tilt, 0.2 * v.scale, targets ? 0.42 : 0.42 * Math.max(0, 1 - v.h * 0.4));
-      if (v.state === 3 && (sim.tick & (v.t > 0.45 ? 4 : 2))) continue;
-      drawRival(r, pack, car, tilt, i > 0);
+    if (!v.state) continue;
+    const caster = v.state === 1 ? { ...v, r: v.lane, h: 0 } : v;
+    for (const car of rivalCars(caster))
+      castActor(r,rivalPosition(car,tilt),car.h,car.scale,tilt);
+  }
+  for (const q of sim.enemyProjs)
+    castActor(r,aboveDish(q,tilt),q.h,q.kind === 'cannon' ? .625 : .38,tilt);
+  if (sim.fail) {
+    const [x,y,z] = sim.fail.pos, floor = trackSurface(x,z,tilt);
+    const height = Math.max(0,y-floor);
+    const spread = sim.fail.kind === 'eject' && floor <= .045 ? Math.max(0,.40-height) : 0;
+    castActor(r,[x,floor+height,z],height,1+spread,tilt);
+  } else if (!hidePlayer) castActor(r,sim.playerPos(),sim.p.h,1,tilt);
+}
+
+// r_seed_glow (3871-3994) uses an integer radius and a Q16 reciprocal.
+// Only pickups get this halo. A held seed never comes through this pass.
+function drawSeedGlow(r, [x,y,z]) {
+  if (!r.fb || !r.zb) return;
+  const p = r.project([x,y+.16,z]);
+  if (!p || p[2] > FAR) return;
+  const cx = nearest(p[0]), cy = nearest(p[1]), depth = Math.max(0,z16(p[2])-18);
+  const radius = clamp(nearest(46/p[2]),3,8), rr = radius*radius, inv = Math.floor(65536/rr);
+  const color = [128,92,24];
+  for (let py = Math.max(0,cy-radius); py <= Math.min(H-1,cy+radius); ++py) {
+    for (let px = Math.max(0,cx-radius); px <= Math.min(W-1,cx+radius); ++px) {
+      const rem = rr - (py-cy)**2 - (px-cx)**2, i = py*W + px;
+      if (rem <= 0 || depth >= z16(r.zb[i])) continue;
+      const t = rem*inv >> 8;
+      r.fb[i] = addLight(r.fb[i],color,t*t >> 8);
     }
   }
-  for (const q of sim.enemyProjs) {
-    const cannon = q.kind === 'cannon', P = trackPoint(q.a, q.r, tilt);
-    shadowOnDish(r, q.a, q.r, tilt, cannon ? 0.15 : 0.075, 0.42 / (1 + q.h));
-    const yaw = Math.atan2(q.vr, q.av * q.r) - q.a;
-    const pitch = Math.atan2(-q.vy, Math.hypot(q.vr, q.av * q.r));
-    const model = m4.trs(P[0], P[1] + q.h, P[2], yaw, pitch);
-    r.drawMesh(pack.meshes[cannon ? MESH.ENEMY_PROJ_CANNON : MESH.ENEMY_PROJ_BULLET],
-      { tex: pack.textures[TEX.ENEMY_GEAR], model });
+}
+
+function drawPickups(r, pack, sim) {
+  for (const [index,s] of sim.seeds.entries()) {
+    const point = aboveDish(s, sim.tilt);
+    const angle = ((sim.tick + 23*(s.slot ?? index)) & 127) * (TAU/128);
+    point[1] += .032 * (1 + Math.sin(2*angle));
+    drawSeedGlow(r,point);
+    r.drawMesh(pack.meshes[MESH.SEED], {
+      tex: pack.textures[TEX.SEED], model: m4.trs(...point, angle), ambient: .87,
+    });
   }
+}
+
+/** Keep the pass order from raster_render_frame (1354-1584). */
+export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
+  const tilt = sim.tilt;
+  castDishShadows(r,sim,hidePlayer);
   // shockwave ring hugging the bowl
   if (sim.shock) {
     const S = sim.shock, k = S.t / 0.36;
@@ -343,35 +700,138 @@ export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
     r.ring(S.x, S.y, S.z, Math.max(0, S.r - 0.22), S.r, [255, 244, 209], 0.75 * k, 28, yOf);
     r.ring(S.x, S.y, S.z, Math.max(0, S.r - 0.42), S.r - 0.22, [141, 228, 255], 0.45 * k, 28, yOf);
   }
-  if (hidePlayer) return;
-  // player shadow
-  shadowOnDish(r, p.a, Math.min(p.r, SAUCER_R - 0.02), tilt, 0.24 * (1 - 0.08 * Math.min(p.h, 2.5)), 0.55 * Math.max(0.15, 1 - p.h * 0.4));
-  // dash afterimages (blue), strictly behind along the arc
-  for (let i = sim.ghosts.length - 1; i >= 0; i--) {
-    const g = sim.ghosts[i], P = trackPoint(g.a + i * 0.08, g.r, tilt); P[1] += g.h;
-    const rig = hamsterRig({ pose: POSE.DASH, stride: p.stride - i, strideRate: 16 });
-    r.drawMesh(pack.meshes[MESH.HAMSTER], { tex: pack.textures[TEX.PLAYER], model: hamsterModel(P, g.yaw, 0, 0, 1, 1), bones: rig,
-      tint: [0.4, 0.7, 1.7], alpha: 0.62 * (g.life / 0.25), unlit: true, zwrite: false });
+  if (!sim.boss) drawPickups(r,pack,sim);
+  for (const v of sim.rivals) {
+    if (!v.state || (v.state === 3 && (sim.tick & (v.t > .45 ? 4 : 2)))) continue;
+    for (const [i, car] of rivalCars(v).entries()) drawRival(r,pack,car,tilt,i > 0);
   }
-  const P = sim.playerPos();
-  const flash = sim.flash > 0 && ((sim.tick >> 2) & 1);
-  const rig = hamsterRig({ pose: p.pose, stride: p.stride, strideRate: p.strideRate, panic: p.panic, tick: sim.tick });
-  let poseTransform = null;
-  if (p.pose === POSE.ROLL) {
-    // Spin around the torso at 0.35 m. Keep the actual contact and shadow on the bowl.
-    P[1] += 0.05;
-    poseTransform = m4.scale(1.11, 1.14, 0.70);
-  } else if (p.pose === POSE.DRIFT) poseTransform = m4.rotZ(-sim.driftDir * 0.32);
-  else if (p.pose === POSE.AXEL || p.pose === POSE.CHARGE) poseTransform = m4.rotX(-1.3);
-  const model = hamsterModel(P, p.yaw, p.pitch, p.roll, p.squash, 1, poseTransform);
-  drawHamster(r, pack, model, rig, TEX.PLAYER, equip, flash ? { tint: [1.8, 0.7, 0.7] } : {});
-  // orange drift flame trail: real drift_fx mesh, black keyed, behind the feet
-  if (sim.driftHot) {
-    const fx = pack.meshes[MESH.DRIFT];
-    const S = trackPoint(p.a, p.r, tilt);
-    const flick = 0.9 + 0.2 * Math.sin(sim.tick * 1.7);
-    const m = m4.mul(m4.trs(S[0], S[1] + 0.01, S[2], p.yaw + sim.driftDir * 0.25, 0, 0), m4.scale(0.85, flick, 0.95 + 0.1 * Math.sin(sim.tick)));
-    r.drawMesh(fx, { tex: pack.textures[TEX.DRIFT], model: m, keyBlack: true, unlit: true, bright: 0.15, cull: false, zwrite: false });
+  for (const [i,d] of sim.dust.entries()) drawDust(r,d,tilt,i);
+  if (!hidePlayer) drawPlayer(r,pack,sim,equip);
+  drawEnemyGlows(r,sim);
+}
+
+// Fit the feet to the tilted cup, including the .022 raised ribs.
+// This is the one-step correction and tangent basis in r_drift_plane.
+function contactFrame([x,y,z], p, tilt) {
+  const c = Math.cos(tilt), s = Math.sin(tilt);
+  const ly = (y-.9)*c - z*s, lz = (y-.9)*s + z*c;
+  const den = c - CUP_SLOPE*lz*s;
+  const lift = (.060*(x*x + lz*lz) + .022 - ly) / den;
+  const dx = CUP_SLOPE*x / den, dz = (CUP_SLOPE*lz*c + s) / den;
+  const yaw = p.pose === POSE.CHARGE ? Math.PI - p.a + p.spinYaw : p.yaw;
+  const forward = dx*Math.sin(yaw) + dz*Math.cos(yaw);
+  const lateral = dx*Math.cos(yaw) - dz*Math.sin(yaw);
+  const pitch = -Math.atan(forward);
+  return { pos: [x,y+lift,z], yaw, pitch, roll: Math.atan(lateral*Math.cos(pitch)) };
+}
+
+// Run and charge turn about the feet. For an airborne pose the simulated
+// point tracks a fixed height below the torso (raster.asm:4355-4477).
+function stageModel([x,y,z], angles, pose, squash, driftDir = 0) {
+  const action = ACTION[pose];
+  const [sx,sy,sz,pivot] = action?.size ?? [1,1,1,0];
+  const k = squash > 0 ? clamp(squash,.48,1.55) : 1, width = 1/Math.sqrt(k);
+  const pitch = (angles.pitch ?? 0) + (action?.pitch ?? 0);
+  const roll = (angles.roll ?? 0) + (pose === POSE.DRIFT ? .12*driftDir : 0);
+  const frame = m4.trs(x,y+pivot,z,angles.yaw,pitch,roll);
+  const model = m4.mul(frame,m4.scale(sx*width,sy*k,sz*width));
+  return pivot ? m4.mul(model,m4.trans(0,-.30,0)) : model;
+}
+
+// r_drift_fan (4280-4345,5643-5674). Each two-sided face has a
+// stationary root, a different pulse delay and a tip that follows the cup.
+const PLUME = [.38,.52,.78,1.02,1.16,1.19,1.11,1,.92,.81,.75,.68,.60,.53,.43,.39];
+const FIRE_INK = [0xc82726,0xff4315,0xff6414,0xff8714,0xffb521,0xffce3d,0xffff87,0xfffff6];
+const DASH_INK = [0x192cbd,0x2445ea,0x145cfe,0x089fff,0x00c8ff,0x19ecff,0xb8ffff,0xffffff];
+const GHOST_INK = [0x007ecd,0x009cec,0x0bbdff,0x38cdff];
+const effectTextures = new WeakMap();
+
+// The ASM pixel loop indexes fixed palettes. Precompute the same keyed
+// texels once per texture and palette for the standard JS mesh interface.
+function effectTexture(src, ink, band = 0) {
+  let cache = effectTextures.get(src);
+  if (!cache) effectTextures.set(src, cache = new Map());
+  const key = ink[band];
+  if (cache.has(key)) return cache.get(key);
+  const rgba = src.rgba.slice();
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (ink === GHOST_INK) {
+      rgba[i] = (rgba[i] >> 1) + (key >> 16);
+      rgba[i+1] = (rgba[i+1] >> 1) + (key >> 8 & 255);
+      rgba[i+2] = (rgba[i+2] >> 1) + (key & 255);
+    } else {
+      const x = (i >> 2) & 63, y = i >> 8;
+      const cut = Math.abs(x-32) > (y >> 1) + 2 || (rgba[i] | rgba[i+1] | rgba[i+2]) < 16;
+      const color = cut ? 0 : ink[Math.max(0, (((rgba[i+1]-24) >> 5) & 7) - (y >> 4))];
+      rgba[i] = color >> 16;
+      rgba[i+1] = color >> 8 & 255;
+      rgba[i+2] = color & 255;
+    }
+  }
+  const tex = { ...src, rgba };
+  cache.set(key,tex);
+  return tex;
+}
+
+function drawFan(r, pack, sim, frame, dash) {
+  const src = pack.meshes[MESH.DRIFT], atlas = pack.textures[TEX.DRIFT], hot = sim.driftHot;
+  if (!src || !atlas) return;
+  const scale = hot ? (sim.trick === TRICK.DRIFT ? clamp((1.2666667-sim.trickTimer)*7.5,.5,1) : 1)
+    : Math.min(1,dash*1.47059);
+  const sx = (hot ? 1.13 : .78)*scale, sy = (hot ? 1.27 : .76)*scale, sz = (hot ? 1.67 : 1.80)*scale;
+  const local = m4.trs(0,hot ? 0 : .115,0,hot ? -.29*sim.driftDir : -.225);
+  const model = m4.mul(m4.trs(...frame.pos,frame.yaw,frame.pitch,frame.roll),m4.mul(local,m4.scale(sx,sy,sz)));
+  const mesh = deformable(r,src,false);
+  if (mesh.uv === src.uv) {
+    mesh.uv = src.uv.slice();
+    for (let i = 0; i < mesh.uv.length; i += 2) mesh.uv[i] = .40625*src.uv[i] + 19/64;
+  }
+  for (let i = 0; i < src.vc; ++i) {
+    if (!src.uv[2*i+1]) continue;
+    const n = i >> 3, pulse = PLUME[(sim.tick + 3*n) & 15], k = n ? pulse : .75+.30*pulse;
+    const j = i*3, x = src.pos[j]*k, z = src.pos[j+2]*k;
+    mesh.pos[j] = x;
+    mesh.pos[j+1] = src.pos[j+1]*k + .060*((x*sx)**2 + (z*sz)**2)/sy;
+    mesh.pos[j+2] = z;
+  }
+  r.drawMesh(mesh,{ tex: effectTexture(atlas,hot ? FIRE_INK : DASH_INK), model, keyBlack: true, unlit: true, zwrite: false });
+}
+
+function drawPlayer(r, pack, sim, equip) {
+  const tilt = sim.tilt, p = sim.p, pos = sim.playerPos();
+  const fitted = p.pose === POSE.DRIFT || p.pose === POSE.CHARGE;
+  const frame = fitted ? contactFrame(pos,p,tilt) : p;
+  const rig = hamsterRig({ ...p, tick: sim.tick, driftDir: sim.driftDir });
+  // physics.asm:1344-1405, raster.asm:1422-1462,6681-6704. Reconstruct
+  // ghost links from the moving contact, far to near, with ordered coverage.
+  const dash = p.pose === POSE.DASH || sim.dashSpeed > .35;
+  const fade = dash ? 1 : clamp((sim.ghosts?.[0]?.life ?? 0) / .25,0,1);
+  if (fade > 0) {
+    const tex = pack.textures[equip?.coat ? 39+equip.coat : TEX.PLAYER];
+    const gap = Math.min(.165,.105 + .010*(sim.dashSpeed ?? 0));
+    const opacity = [.68,.50,.34,.20];
+    for (let i = 3; i >= 0; --i) {
+      const alpha = opacity[i]*fade;
+      if (alpha <= .02) continue;
+      const q = trackPoint(p.a + (i+1)*gap,p.r,tilt);
+      q[1] += p.h;
+      const level = Math.max(1,nearest(16*alpha));
+      r.drawMesh(pack.meshes[MESH.HAMSTER], { model: stageModel(q,p,p.pose,1,sim.driftDir), bones: rig,
+        tex: effectTexture(tex,GHOST_INK,(level-1)>>2), ditherLevel: level, unlit: true, zwrite: false });
+    }
+  }
+  if (sim.driftHot || .68*fade > .02)
+    drawFan(r,pack,sim,fitted ? frame : contactFrame(pos,p,tilt),.68*fade);
+  const model = stageModel(fitted ? frame.pos : pos,frame,p.pose,p.squash,sim.driftDir);
+  // r_ink / INK_HIT (1516-1521,6596-6603). Flash only the pixels won
+  // by the body or its costume. Set red after lighting and dim G/B in Q16.
+  const flash = sim.flash > 0 && !(sim.tick & 2) && r.fb && r.zb;
+  const before = flash && r.zb.slice();
+  drawHamster(r,pack,model,rig,TEX.PLAYER,equip);
+  if (before) for (let i = 0; i < before.length; ++i) {
+    if (r.zb[i] >= before[i]) continue;
+    const c = r.fb[i], green = (c >> 8 & 255)*19661 >> 16, blue = (c >> 16 & 255)*19661 >> 16;
+    r.fb[i] = (c & 0xff000000) | (blue << 16) | (green << 8) | 255;
   }
 }
 
@@ -385,7 +845,7 @@ export function drawTitleScene(r, pack, t, look, chew, eatSeed, equip, extra = {
   const seat = m4.about(0, 0, -0.28, m4.rotX(-0.62));
   const model = hamsterModel(P, Math.PI + 0.33 + (extra.yaw || 0), 0, 0, breath, 1, null);
   const M = m4.mul(model, seat);
-  r.disc(0, 0.09, 0.02, 0.24, [20, 18, 30], 0.25, 14, 0.02);
+  contactCast(r,P,.50,.72);
   drawHamster(r, pack, M, rig, TEX.PLAYER, equip);
   if (eatSeed) {
     // seed held in the front paws at the mouth (no glow: 0 px)
@@ -562,61 +1022,26 @@ function boothProps(r, pack, t, props, shade) {
   }
 }
 
-// The fitting blanket has its original non-planar mesh. Follow the top surface
-// at each contact, including the small dip beneath the left foot of the stand.
-function blanketPoint({pos, idx}, x, z) {
-  for (let i = 0; i < idx.length; i += 3) {
-    const a = idx[i]*3, b = idx[i+1]*3, c = idx[i+2]*3;
-    const bx = pos[b]-pos[a], bz = pos[b+2]-pos[a+2];
-    const cx = pos[c]-pos[a], cz = pos[c+2]-pos[a+2];
-    const det = bx*cz-bz*cx;
-    if (det >= -1e-7) continue;
-    const dx = x-pos[a], dz = z-pos[a+2];
-    const u = (dx*cz-dz*cx)/det, v = (bx*dz-bz*dx)/det;
-    if (u >= 0 && v >= 0 && u+v <= 1)
-      return [x, pos[a+1]*(1-u-v)+pos[b+1]*u+pos[c+1]*v, z];
-  }
-  return [x,0,z];
-}
-
-// Submit the props before the live animal. Only a nearer triangle can hide fur.
+// Submit blanket contacts before opaque props. The projected samples
+// follow the actual blanket folds, including under the two weighted feet.
 function shopReveal(r, pack, shop) {
   const props = [], tex = pack.textures[TEX.SHOP_REVEAL_FX];
   if (!tex) return;
-  const blanket = pack.meshes[MESH.BLANKET];
-  const shade = (x,y,z,radius,opacity) => {
-    const alpha = opacity * Math.max(0,1-y*.4);
-    if (alpha < .004 || radius < .012) return;
-    for (const k of [1,.8,.6]) {
-      const ring = [];
-      for (let i = 0; i < 12; i++) {
-        const a = TAU*i/12;
-        ring.push(blanketPoint(blanket,x+radius*k*Math.cos(a),z+radius*k*Math.sin(a)));
-      }
-      r.drawPoly(ring,[27,17,22],alpha*.4,{zbias:.018});
-    }
-  };
-  // The blanket is already dithered. Quantizing it again per overlapping
-  // shadow would leave a dark checkerboard under the densest smoke.
-  const dither = r.dither;
-  r.dither = false;
-  try {
-    if (shop.revealType === 1) coatProps(r,pack,shop.revealTimer,props,shade);
-    else {
-      boothProps(r,pack,shop.revealTimer,props,shade);
-      tossCostume(pack,shop.revealTimer,props,shop.revealPrevId);
-    }
-  } finally {
-    r.dither = dither;
+  const shade = (x,y,z,radius,opacity) => contactCast(r,[x,y,z],radius,opacity);
+  if (shop.revealType === 1) coatProps(r,pack,shop.revealTimer,props,shade);
+  else {
+    boothProps(r,pack,shop.revealTimer,props,shade);
+    tossCostume(pack,shop.revealTimer,props,shop.revealPrevId);
   }
   for (const [mesh,model,options] of props) r.drawMesh(mesh, { model, tex, ...options });
 }
 
-const SK = 0.36;                     // 6 cm clerk units -> hamster units
+// raster.asm:3429-3509. The first 448 triangles (vertices 0..909)
+// belong to the counter and till. Only the skinned figure moves back.
+const CLERK_FIRST = 910, COUNTER_TRIS = 448, CLERK_BACK = 1.60;
 export function drawShop(r, pack, t, talking, equip, squash, react, shop) {
   const mesh = pack.meshes[MESH.SHOPKEEPER];
-  // The uncompressed fitting blanket dips under the two weighted feet.
-  const base = m4.mul(m4.trans(0, 0.6 * SK - (shop?.menu === 'customize' ? .13 : .02), 0.15), m4.scale(SK));
+  const base = m4.ident();
   // Each renderer owns its pose and scratch buffers. Vertex byte 28 stays material.
   const tick = Math.round(t * 60);
   const cache = drawShop.clerks ??= new WeakMap();
@@ -1786,14 +2211,23 @@ export function drawShop(r, pack, t, talking, equip, squash, react, shop) {
     c = { source: mesh, order, bind, spans, tracks, tick: tick - 1, current: -1, next: 0, start: 0,
       speaking: false, angles: new Float64Array(spans.length * 3 + 2), fade: 0,
       posed: valid ? { ...mesh, pos: mesh.pos.slice(), nrm: mesh.nrm.slice() } : mesh };
+    if (valid) {
+      c.counter = { ...mesh, vc: CLERK_FIRST, tc: COUNTER_TRIS,
+        idx: mesh.idx.subarray(0,3*COUNTER_TRIS), flags: mesh.flags?.subarray(0,COUNTER_TRIS) };
+      c.figure = { ...c.posed, tc: mesh.tc-COUNTER_TRIS,
+        idx: mesh.idx.subarray(3*COUNTER_TRIS), flags: mesh.flags?.subarray(COUNTER_TRIS) };
+    }
     cache.set(r, c);
   }
   if (tick !== c.tick && c.posed !== mesh) {
     const { angles, spans, tracks } = c;
-    const wasIdle = c.current < 0;
     // A line continues through its typewriter hold. A reverse shot
     // separates the two pairs of lines.
-    if (!talking) {
+    if (Number.isInteger(shop?.motion)) {
+      c.current = shop.motion;
+      c.speaking = c.current >= 0;
+      c.start = tick - (shop.motionAge || 0);
+    } else if (!talking) {
       c.speaking = false;
       if (react || (shop && shop.menu !== 'talk') || r.eye?.[1] < 2.2) {
         c.current = -1;
@@ -1807,12 +2241,13 @@ export function drawShop(r, pack, t, talking, equip, squash, react, shop) {
     }
     const slot = c.current;
     const elapsed = tick - c.tick;
-    if (wasIdle !== (slot < 0) && elapsed <= 4 && c.initialized) {
+    if (c.wasTalking !== (slot >= 0) && elapsed <= 4 && c.initialized) {
       c.from = angles.slice();
       c.fade = 10;
     }
     c.fade = elapsed > 4 ? 0 : Math.max(0, c.fade - elapsed);
     c.initialized = true;
+    c.wasTalking = slot >= 0;
     c.tick = tick;
     const frame = slot < 0 ? tick & 255 : [256,388,520,826][slot] +
       Math.min(tick - c.start, [131,131,305,131][slot]);
@@ -1845,11 +2280,12 @@ export function drawShop(r, pack, t, talking, equip, squash, react, shop) {
     palette[0][7] = angles[root + 1];
     // Skip counter and till. Pin ankles and give the entire lower apron
     // the same root translation as the weighted spine vertices above it.
-    for (let i = 910 * 3; i < end * 3; i += 3) {
+    for (let i = CLERK_FIRST * 3; i < end * 3; i += 3) {
       const u = Math.max(0, Math.min(1, (pos[i + 1] + 9) / 7));
       const weight = u * u * (3 - 2 * u);
       c.posed.pos[i] = pos[i] + weight * angles[root];
       c.posed.pos[i + 1] = pos[i + 1] + weight * angles[root + 1];
+      c.posed.pos[i + 2] = pos[i + 2] + CLERK_BACK;
     }
     for (let j = 1; j < spans.length; j++) {
       const [count, parent, px, py, pz] = spans[j], n = j * 3;
@@ -1874,22 +2310,41 @@ export function drawShop(r, pack, t, talking, equip, squash, react, shop) {
           c.posed.pos[p + a] = mix[b] * pos[p] + mix[b + 1] * pos[p + 1] + mix[b + 2] * pos[p + 2] + mix[b + 3];
           c.posed.nrm[p + a] = mix[b] * nrm[p] + mix[b + 1] * nrm[p + 1] + mix[b + 2] * nrm[p + 2];
         }
+        c.posed.pos[p+2] += CLERK_BACK;
         // Raster.drawMesh normalises after applying the model transform.
       }
     }
   }
-  r.drawMesh(c.posed, { tex: pack.textures[mesh.tex], model: base });
-  // hamster on a small blanket on the counter, facing the camera
-  const blanket = shop?.menu === 'customize' ? m4.ident() :
-    m4.mul(m4.trs(0, 0.0, -0.1, 0.1), m4.scale(0.86, 0.25, 0.86));
-  r.drawMesh(pack.meshes[MESH.BLANKET], { tex: pack.textures[TEX.BLANKET], model: blanket });
-  for (let i = 0; i < 5; i++) r.disc(0, .05, -.05, .37-.045*i, [34, 24, 31], .11, 16, .02);
+  const options = { tex: pack.textures[mesh.tex], model: base };
+  r.drawMesh(c.counter ?? mesh, options);
+  if (c.figure) {
+    // ck_polygon draws the moving figure at subpixel precision with Z writes.
+    const snap = r.jitter;
+    try {
+      r.jitter = false;
+      r.drawMesh(c.figure, options);
+    } finally {
+      r.jitter = snap;
+    }
+  }
+  r.drawMesh(pack.meshes[MESH.BLANKET], { tex: pack.textures[TEX.BLANKET], model: base });
+  contactCast(r,[0,0,0],.50,.72);
   if (shop?.revealType) shopReveal(r, pack, shop);
-  const squeak = react ? Math.abs(Math.sin(t * 9)) * 0.06 : 0;
-  const rig = hamsterRig({ pose: POSE.TITLE, head: [react ? -0.25 : 0.05 * Math.sin(t * 6), Math.sin(t * 0.7) * 0.3, 0], stride: 0, strideRate: 0 });
-  const model = hamsterModel([0, -.066 + squeak, -0.1], Math.PI + .28, 0, 0, squash ?? (1 + 0.015 * Math.sin(t * 2.4)), .90);
-  const seat = m4.about(0, 0, -.28, m4.rotX(-.62));
-  drawHamster(r, pack, m4.mul(model, seat), rig, TEX.PLAYER, equip);
+  // r_seated and .idle (raster.asm:187-192, 4552-4605). Model-space
+  // skinning keeps the pads fixed during breathing and the reveal bounce.
+  const age = (tick - (shop?.musicStart ?? 0)) / 60;
+  const nod = (1 + Math.sin((tick & 0xffff)*.19))**2 / 16;
+  const [pitch,yaw,roll] = shop?.look ?? [react ? -.25 : .05*Math.sin(6*t), .30*Math.sin(.7*t), 0];
+  const head = m4.mul(m4.trs(0, .49-.009*nod, .09, yaw-.45378561,
+    pitch-.01745329+.03490659*nod, roll-.08726646), m4.trans(0,-.30,-.19));
+  const breath = squash ?? (1 + .028*Math.sin(3.65*age));
+  const model = m4.mul(m4.rotY(3.63028484), m4.scale(1.05, .88*clamp(breath,.48,1.55), .99));
+  const coat = equip?.coat ? 39+equip.coat : TEX.PLAYER;
+  r.drawMesh(seatedMesh(pack.meshes[MESH.HAMSTER], head, null, nod), { tex: pack.textures[coat], model });
+  if (equip?.costume) {
+    const outfit = pack.meshes[31+equip.costume];
+    r.drawMesh(seatedMesh(outfit, head, null, nod), { tex: pack.textures[outfit.tex], model });
+  }
 }
 
 // ---------------- Lord Cheekpuff ----------------
@@ -1911,13 +2366,8 @@ export function drawBoss(r, pack, B, tick) {
 export function drawOrbs(r, pack, sim) {
   const B = sim.boss;
   for (const o of B.orbs) {
-    if (o.phase === 0) {
-      // landing telegraph ring, tightening as the orb arrives
-      const T = trackPoint(o.a, o.r, sim.tilt), k = o.age / 54;
-      r.ring(T[0], T[1] + 0.03, T[2], 0.25 + (1 - k) * 0.5, 0.32 + (1 - k) * 0.5, [255, 78, 69], 0.35 + 0.4 * k, 16);
-    } else shadowOnDish(r, o.a, o.r, sim.tilt, 0.2, 0.4);
-    const spin = o.age * 0.2;
-    r.drawMesh(pack.meshes[MESH.BOSS_ORB], { tex: pack.textures[TEX.BOSS_CHAIR], model: m4.trs(o.pos[0], o.pos[1], o.pos[2], spin, spin * 0.6, 0, 0.9) });
+    const model = m4.trs(...o.pos, o.a, o.age * .142);
+    r.drawMesh(pack.meshes[MESH.BOSS_ORB], { tex: pack.textures[TEX.BOSS_CHAIR], model });
   }
 }
 

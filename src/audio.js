@@ -1,47 +1,287 @@
-// WebAudio mixer for the real 22,050 / 44,100 Hz HSFX clips (port of src/asm/audio.asm voices).
-// The AudioContext is created lazily on the first user gesture (browser autoplay rule).
+// Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
   BGM_CLEAR: 14, SEED: 15, LEGEND1: 16, LEGEND2: 17, LEGEND3: 18, TALK: 19, STING: 20,
   SPRAY_PAINT: 21, DRILLY_RISER: 22, CURTAIN_SWAP: 23,
 };
-const TALK_SLICE = 0.2;        // 14 syllables x 200 ms stride in shopkeeper_talk
-const FADE_CUT = 0.0058;       // 5.8 ms declick when a syllable is skipped
+
+export const AUDIO_RATE = 22050;
+const BLOCK = 512, Q16 = 65536, STRIDE = AUDIO_RATE / 5, SLICES = 14;
+const NPC = 9, CLERK = 10, REPLY = 11;
+const STATE = { PLAY: 1, OVER: 4, TITLE: 5, GRAB: 6, CLEAR: 7, LEGEND: 8, SHOP: 9, TUTORIAL: 10 };
+const SHOP_TALK = 2, REACT = 2;
+const SHOP_RATES = [49097, 52016, 55109, 58386, 61858, 65536, 69433, 73562, 77936, 82570, 87480, 92682];
+
+// In GS_AUDIO_EVENTS bit order. Each row is [HSFX slot, priority, Q12 gain, Q16 rate].
+const EVENTS = [
+  [SFX.STEP,         1, 2048, 61440],
+  [SFX.SQUEAK,       2, 1510, 61440],
+  [SFX.BUMP,         3, 2220, 61440],
+  [SFX.SPINOUT,      4, 2000, 61440],
+  [SFX.SPLAT,        5, 2660, 61440],
+  [SFX.SQUEAK,       2, 1450, 73728],  // near miss
+  [SFX.HAND_GRAB,    6, 3020, Q16],
+  [SFX.FANFARE,      7, 2400, Q16],
+  [SFX.VOICE_TITLE,  7, 3840, Q16],
+  [SFX.FAIL_RISER,   8, 2400, Q16],
+  [SFX.SEED,         4, 2304, Q16],
+  [SFX.LEGEND1,    NPC, 3840, Q16],
+  [SFX.LEGEND2,    NPC, 3840, Q16],
+  [SFX.LEGEND3,    NPC, 3840, Q16],
+  [SFX.TALK,     CLERK, 2528, Q16],
+  [SFX.STING,        7, 2224, Q16],
+  [SFX.LEGEND2,      6, 3520, 104032], // boss laugh
+  [SFX.HAND_GRAB,    3, 1344, 147123], // boss throw
+  [SFX.SPRAY_PAINT,  7, 3000, Q16],
+  [SFX.DRILLY_RISER, 7, 3000, Q16],
+  [SFX.CURTAIN_SWAP, 7, 3000, Q16],
+];
+const STEP = 1, SQUEAK = 2, NEAR = 1 << 5, TITLE = 1 << 8, LEGEND = 7 << 11;
+const TALK = 1 << 14, LAUGH = 1 << 16, THROW = 1 << 17;
+const MASK = (1 << EVENTS.length) - 1;
+const f32 = Math.fround;
+
+// CVTSS2SI uses nearest-even. The short-block ramp below uses truncation instead.
+function roundEven(x) {
+  const i = Math.floor(x);
+  return x - i === 0.5 ? i + (i & 1) : Math.round(x);
+}
+
+function voice() {
+  return { pcm: null, cursor: 0, limit: 0, rate: 0, gain: 0, nextRate: 0, nextGain: 0, priority: 0 };
+}
+
+export class PcmMixer {
+  constructor(pack) {
+    this.sfx = pack.sfx;
+    this.voices = Array.from({ length: 16 }, voice);
+    this.tail = voice();
+    this.accum = new Int32Array(BLOCK);
+    this.seed = 0x51c0ffee;
+  }
+
+  // bind_voice / bind_clip. A rejected shot must not disturb the voice it would steal.
+  bind(v, slot, rate, gain, priority = 0, first = 0, end = 0, glide = 0) {
+    const s = this.sfx[slot];
+    if (!s?.pcm?.length || (s.rate !== AUDIO_RATE && s.rate !== AUDIO_RATE * 2) ||
+        Number(s.loop) !== (priority ? 0 : 1) || s.pcm.length < end ||
+        (priority === CLERK && s.pcm.length !== STRIDE * SLICES)) {
+      if (!priority) v.pcm = null;
+      return;
+    }
+    if (s.rate === AUDIO_RATE * 2) rate *= 2;
+    const pcm = end ? s.pcm.subarray(first, end) : s.pcm;
+    if (!priority) {
+      if (v.pcm === pcm && v.limit === pcm.length * Q16) {
+        v.nextRate = rate;
+        v.nextGain = gain;
+        return;
+      }
+      // Preserve the playing music across multiple switches before the next submission.
+      if (v === this.voices[1] && v.gain && v.cursor < v.limit) {
+        Object.assign(this.tail, v, { nextRate: v.rate, nextGain: 0 });
+      }
+    }
+    v.pcm = pcm;
+    v.cursor = 0;
+    v.limit = pcm.length * Q16;
+    v.rate = glide || rate;
+    v.nextRate = rate;
+    v.gain = priority ? gain : 0;
+    v.nextGain = gain;
+    v.priority = priority;
+  }
+
+  loops({ state, slow, rpm, panic }) {
+    const [bearing, music] = this.voices;
+    if (state === STATE.LEGEND || state === STATE.GRAB) {
+      bearing.nextGain = music.nextGain = 0;
+      return;
+    }
+    if (state === STATE.TITLE || state === STATE.SHOP) {
+      bearing.nextGain = 0;
+      this.bind(music, state === STATE.SHOP ? SFX.BGM_SHOP : SFX.BGM_TITLE, Q16, 1248);
+      return;
+    }
+    slow = f32(slow);
+    const pitch = (slow >= f32(0.95) ? 1 : Math.max(f32(0.45), slow || 0)) * Q16;
+    const n = Math.max(0, Math.min(2, f32(rpm) || 0));
+    this.bind(bearing, SFX.WHIRR, roundEven(f32(f32(n + f32(0.4)) * pitch)), 192 + roundEven(f32(n * 432)));
+    if (state === STATE.TUTORIAL || state === STATE.CLEAR) {
+      this.bind(music, state === STATE.CLEAR ? SFX.BGM_CLEAR : SFX.BGM_TUTORIAL, Q16, 1516);
+    } else {
+      const rate = f32(panic) > 0.5 ? f32(pitch * f32(1.28)) : pitch;
+      this.bind(music, SFX.BGM_LOOP, roundEven(rate), state === STATE.OVER ? 256 : 1516);
+    }
+  }
+
+  trigger(bit, gs) {
+    let [slot, priority, gain, rate] = EVENTS[31 - Math.clz32(bit)];
+    // The search uses the table priority even for a squeak promoted to a reply below.
+    let v = null, lowest = priority;
+    for (let i = 2; i < this.voices.length; i++) {
+      const candidate = this.voices[i];
+      if (!candidate.pcm) { v = candidate; break; }
+      if (candidate.priority < lowest) {
+        lowest = candidate.priority;
+        v = candidate;
+      }
+    }
+    if (!v) return;
+    if (bit === LAUGH) {
+      if (gs.laugh < 17) { rate = 73562; gain = 3200; }
+      else if (gs.laugh < 26) { rate = 87480; gain = 3072; }
+      this.bind(v, slot, rate, gain, priority, 573, 2953);
+    } else if (bit === THROW) {
+      this.bind(v, slot, rate, gain, priority, 3258, 9373, 278528);
+    } else if (bit === TALK) {
+      rate = SHOP_RATES[gs.pitch + 5];
+      if (!rate || (gs.syllable >>> 0) >= SLICES) return;
+      const first = gs.syllable * STRIDE;
+      this.bind(v, slot, rate, gain, CLERK, first, first + STRIDE);
+    } else if (slot === SFX.SQUEAK && gs.state === STATE.SHOP && gs.menu === SHOP_TALK) {
+      this.bind(v, slot, gs.line === 5 ? 73562 : Q16, gain, REPLY);
+    } else {
+      if (rate !== Q16) {
+        this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
+        rate += this.seed >>> 19;
+      }
+      this.bind(v, slot, rate, gain, priority);
+    }
+  }
+
+  // pump (audio.asm:199-274). Events are latched even when no header has returned.
+  update(gs) {
+    this.loops(gs);
+    let bits = gs.events & MASK;
+    if (gs.state === STATE.CLEAR) bits &= ~STEP;
+    if (bits & TITLE) bits &= ~LEGEND;
+    let fade;
+    if (gs.state === STATE.SHOP && gs.menu === SHOP_TALK) {
+      const reply = gs.shot === REACT;
+      bits &= ~(reply ? TALK : SQUEAK);
+      const rest = gs.done || (reply ? gs.chars < 4 : (gs.syllable >>> 0) >= SLICES);
+      if (rest) bits &= ~(SQUEAK | TALK);
+      fade = rest || (bits & (reply ? SQUEAK : TALK));
+    } else {
+      bits &= ~TALK;
+      fade = gs.state === STATE.SHOP || gs.state === STATE.TITLE || (bits & (TITLE | LEGEND));
+    }
+    if (fade) {
+      for (const v of this.voices) if (v.priority >= NPC) v.nextGain = 0;
+    }
+    for (; bits; bits &= bits - 1) this.trigger(bits & -bits, gs);
+  }
+
+  mixVoice(v, count, factor) {
+    const pcm = v.pcm;
+    if (!pcm) return;
+    // parseSfx stores exact multiples of 1/32768. Raw Int16Array banks work too.
+    const scale = pcm instanceof Int16Array ? 1 : 32768;
+    const loop = v.priority === 0;
+    let cursor = v.cursor;
+    let rate = v.rate << 9, gain = v.gain << 9;
+    let dr = v.nextRate - v.rate, dg = v.nextGain - v.gain;
+    v.rate = v.nextRate;
+    v.gain = v.nextGain;
+    if (v.priority >= CLERK) {
+      if (!v.gain) {
+        count = 128;
+        dr <<= 2;
+        dg <<= 2;
+      }
+    } else {
+      dr = Math.trunc(f32(dr * factor));
+      dg = Math.trunc(f32(dg * factor));
+    }
+
+    for (let i = 0; i < count; i++) {
+      // The 64-bit Q16 cursor outgrows 32 bits. The signed lerp product can too.
+      const j = Math.floor(cursor / Q16);
+      const a = pcm[j] * scale;
+      const b = (j + 1 < pcm.length ? pcm[j + 1] : loop ? pcm[0] : 0) * scale;
+      const sample = a + Math.floor((b - a) * (cursor & 65535) / Q16);
+      rate += dr;
+      gain += dg;
+      this.accum[i] += sample * (gain >>> 9);
+      cursor += rate >>> 9;
+      if (cursor >= v.limit) {
+        if (!loop) { v.pcm = null; return; }
+        cursor %= v.limit;
+      }
+    }
+    if (!v.gain && !loop) v.pcm = null;
+    else v.cursor = cursor;
+  }
+
+  // One mix_submit, before user volume and any device resampling.
+  mixBlock(count = BLOCK) {
+    if (count !== BLOCK && count !== 367 && count !== 368) throw new RangeError('invalid PCM block size');
+    this.accum.fill(2048);
+    const factor = f32(BLOCK / count);
+    this.mixVoice(this.tail, count, factor);
+    this.tail.pcm = null;
+    for (const v of this.voices) this.mixVoice(v, count, factor);
+    const out = new Int16Array(count);
+    for (let i = 0; i < count; i++) out[i] = Math.max(-32768, Math.min(32767, this.accum[i] >> 12));
+    return out;
+  }
+}
+
+// Offsets are the GS_* constants from engine_abi.inc. Respect a DataView into a larger
+// allocation (e.g. a persistent view over a WASM game state), not its buffer origin.
+function readState(view, o) {
+  const u = k => view.getUint32(k, true);
+  let events;
+  if (typeof SharedArrayBuffer !== 'undefined' && view.buffer instanceof SharedArrayBuffer) {
+    events = Atomics.exchange(new Uint32Array(view.buffer, view.byteOffset + o.GS_AUDIO_EVENTS, 1), 0, 0);
+  } else {
+    events = u(o.GS_AUDIO_EVENTS);
+    view.setUint32(o.GS_AUDIO_EVENTS, 0, true);
+  }
+  return {
+    events, state: u(o.GS_STATE), rpm: view.getFloat32(o.GS_AUDIO_RPM_NORM, true),
+    slow: view.getFloat32(o.GS_SLOWMO_SCALE, true), panic: view.getFloat32(o.GS_PLR_PANIC, true),
+    menu: u(o.GS_SHOP_MENU), shot: u(o.GS_SHOP_CAM_SHOT), line: u(o.GS_SHOP_DIALOG_IDX),
+    done: u(o.GS_DIALOG_DONE), chars: u(o.GS_DIALOG_CHARS), syllable: u(o.GS_DIALOG_SYLLABLE),
+    pitch: view.getInt32(o.GS_DIALOG_PITCH, true), laugh: u(o.GS_BOSS_LAUGH_T),
+  };
+}
 
 export class AudioEngine {
   constructor(pack) {
     this.pack = pack;
+    this.mixer = new PcmMixer(pack);
     this.ctx = null;
-    this.buffers = [];
-    this.volume = 0.8;
+    this.volume = 1;
     this.muted = false;
+    this.ends = [];
+    this.prime = true;
+    this.half = 0;
+    this.tick = 0;
     this.bgmSlot = -1;
-    this.bgm = null;
-    this.whirr = null;
-    this.talkVoice = null;
-    this.lastPlay = new Map();
+    this.legacy = { events: 0, menu: 0 };
+    this.laughs = [];
   }
 
-  get ready() { return !!this.ctx && this.ctx.state === 'running'; }
+  get ready() { return this.ctx?.state === 'running'; }
 
   unlock() {
     if (!this.ctx) {
       const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
       if (!AC) return false;
-      this.ctx = new AC();
+      try { this.ctx = new AC({ sampleRate: AUDIO_RATE }); }
+      catch {
+        try { this.ctx = new AC(); } // buffers are still tagged 22050 Hz
+        catch { return false; }
+      }
       this.master = this.ctx.createGain();
+      this.master.gain.value = this.muted ? 0 : this.volume;
       this.master.connect(this.ctx.destination);
-      this.musicBus = this.ctx.createGain(); this.musicBus.gain.value = 0.7; this.musicBus.connect(this.master);
-      this.fxBus = this.ctx.createGain(); this.fxBus.gain.value = 0.9; this.fxBus.connect(this.master);
-      this.applyVolume();
-      this.buffers = this.pack.sfx.map(s => {
-        if (!s) return null;
-        const b = this.ctx.createBuffer(1, s.pcm.length, s.rate);
-        b.copyToChannel(s.pcm, 0);
-        return b;
-      });
-      if (this.pendingBgm !== undefined) { const p = this.pendingBgm; this.pendingBgm = undefined; this.playBgm(p); }
+      this.ends.length = 0; // the device clock replaces the headless clock
+      this.prime = true;
+      this.half = 0;
     }
     if (this.ctx.state === 'suspended') this.ctx.resume();
     return true;
@@ -49,106 +289,117 @@ export class AudioEngine {
 
   setVolume(v) { this.volume = v; this.applyVolume(); }
   setMuted(m) { this.muted = m; this.applyVolume(); }
-  applyVolume() { if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02); }
-
-  play(slot, { rate = 1, gain = 1, minGap = 0.03 } = {}) {
-    if (!this.ctx || !this.buffers[slot]) return null;
-    const now = this.ctx.currentTime;
-    if (now - (this.lastPlay.get(slot) ?? -1) < minGap) return null;
-    this.lastPlay.set(slot, now);
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.buffers[slot];
-    src.playbackRate.value = rate;
-    const g = this.ctx.createGain(); g.gain.value = gain;
-    src.connect(g).connect(this.fxBus);
-    src.start();
-    return src;
+  applyVolume() {
+    if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
   }
 
-  // Sub-clip playback (audio.asm laugh_clip / throw_clip): sample range at a fixed rate.
-  clip(slot, start, end, { rate = 1, gain = 1, delay = 0, glideFrom = 0 } = {}) {
-    if (!this.ctx || !this.buffers[slot]) return;
-    const sr = this.pack.sfx[slot].rate, t = this.ctx.currentTime + delay;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.buffers[slot];
-    if (glideFrom) { src.playbackRate.setValueAtTime(glideFrom, t); src.playbackRate.linearRampToValueAtTime(rate, t + 0.023); }
-    else src.playbackRate.value = rate;
-    const g = this.ctx.createGain(); g.gain.value = gain;
-    src.connect(g).connect(this.fxBus);
-    src.start(t, start / sr, (end - start) / sr);
+  submit(pcm, first) {
+    const buffer = this.ctx.createBuffer(1, pcm.length, AUDIO_RATE);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768;
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.master);
+    // One render quantum of lead for the device, independent of the mixer's FIFO clock.
+    source.start((first + 128) / AUDIO_RATE);
   }
 
-  setMusicGain(v) { if (this.musicBus) this.musicBus.gain.setTargetAtTime(v, this.ctx.currentTime, 0.08); }
+  // Once per simulation tick. Returns the newly submitted Int16Array blocks (0..5).
+  // The first call models audio_init. Without unlock(), the device advances at 60 Hz.
+  tickState(view, offsets) {
+    return this.pump(readState(view, offsets));
+  }
 
-  playBgm(slot, fade = 0.35) {
-    if (!this.ctx) { this.pendingBgm = slot; return; }
-    if (slot === this.bgmSlot) return;
-    const now = this.ctx.currentTime;
-    if (this.bgm) {
-      const old = this.bgm;
-      old.g.gain.setTargetAtTime(0, now, fade / 4);
-      old.src.stop(now + fade + 0.05);
+  pump(gs) {
+    this.mixer.update(gs);
+    const now = Math.floor(this.ctx ? this.ctx.currentTime * AUDIO_RATE + 1e-7 : this.tick * AUDIO_RATE / 60);
+    this.tick++;
+    // Treat queued end frames as WinMM FIFO headers. Entering the shop drains
+    // the long queue before refilling, leaving both loop cursors untouched.
+    while (this.ends.length && this.ends[0] <= now) this.ends.shift();
+    const short = !this.prime && gs.state === STATE.SHOP;
+    this.prime = false;
+    const blocks = [];
+    let first = this.ends.at(-1) ?? now;
+    while (this.ends.length < (short ? 2 : 5)) {
+      const count = short ? 367 + this.half : BLOCK;
+      if (short) this.half ^= 1;
+      const pcm = this.mixer.mixBlock(count);
+      if (this.ctx) this.submit(pcm, first);
+      blocks.push(pcm);
+      first += count;
+      this.ends.push(first);
     }
-    this.bgmSlot = slot;
-    this.bgm = null;
-    if (slot < 0 || !this.buffers[slot]) return;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.buffers[slot];
-    src.loop = this.pack.sfx[slot].loop;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0, now);
-    g.gain.linearRampToValueAtTime(1, now + 0.05);
-    src.connect(g).connect(this.musicBus);
-    src.start(now);
-    this.bgm = { src, g };
+    return blocks;
   }
 
-  // Bearing whirr loop: pitch & level follow the saucer RPM (norm = RPM/100, 0..2).
-  setWhirr(norm, slow = 1) {
-    if (!this.ctx || !this.buffers[SFX.WHIRR]) return;
-    if (!this.whirr && norm > 0.02) {
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.buffers[SFX.WHIRR]; src.loop = true;
-      const g = this.ctx.createGain(); g.gain.value = 0;
-      src.connect(g).connect(this.fxBus); src.start();
-      this.whirr = { src, g };
+  // Existing Game calls play/clip/talk during the frame and ends every tick with
+  // playBgm, setMusicGain, setWhirr. Translate those calls to the same bitmask;
+  // the old approximate gains, jitter and wall-clock minGap would double up here.
+  play(slot, { gain, rate = 1 } = {}) {
+    const gs = this.legacy;
+    if (slot === SFX.SQUEAK && gain === 1510 / 4096) {
+      gs.menu = SHOP_TALK;
+      gs.shot = REACT;
+      gs.chars = 4;
+      gs.line = rate === 73562 / Q16 ? 5 : 0;
     }
-    if (!this.whirr) return;
-    const t = this.ctx.currentTime;
-    const n = Math.max(0, Math.min(2, norm));
-    // audio.asm: rate = (n + 0.4) * slow, gain = (192 + 432 n) / 4096
-    this.whirr.src.playbackRate.setTargetAtTime((n + 0.4) * slow, t, 0.023);
-    this.whirr.g.gain.setTargetAtTime(n < 0.02 ? 0 : (192 + 432 * n) / 4096 * 2.2, t, 0.023);
+    const index = EVENTS.findIndex(e => e[0] === slot);
+    if (index >= 0) gs.events |= slot === SFX.SQUEAK && gain === 0.35 ? NEAR : 1 << index;
   }
 
-  // Shopkeeper Animalese: one 200 ms syllable slice, shifted by `semis`.
+  events(ev) {
+    for (const [slot, opts] of ev) this.play(slot, opts);
+  }
+
   talk(slice, semis = 0) {
-    if (!this.ctx || !this.buffers[SFX.TALK]) return;
-    this.stopTalk();
-    const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.buffers[SFX.TALK];
-    src.playbackRate.value = Math.pow(2, semis / 12);
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.9, now);
-    src.connect(g).connect(this.fxBus);
-    const s = Math.max(0, Math.min(13, slice | 0));
-    src.start(now, s * TALK_SLICE, TALK_SLICE);
-    this.talkVoice = { src, g };
+    const gs = this.legacy;
+    gs.menu = SHOP_TALK;
+    gs.shot = 1;
+    gs.syllable = slice;
+    gs.pitch = semis;
+    gs.events |= TALK;
   }
 
   stopTalk() {
-    if (!this.talkVoice || !this.ctx) return;
-    const { src, g } = this.talkVoice, now = this.ctx.currentTime;
-    g.gain.cancelScheduledValues(now);
-    g.gain.setValueAtTime(g.gain.value, now);
-    g.gain.linearRampToValueAtTime(0, now + FADE_CUT);
-    try { src.stop(now + FADE_CUT + 0.001); } catch { /* already stopped */ }
-    this.talkVoice = null;
+    const gs = this.legacy;
+    if (gs.menu === SHOP_TALK) gs.events &= ~(TALK | SQUEAK);
+    gs.menu = 0;
   }
 
-  // Dispatch the AEV_* bitmask emitted by the simulation each tick.
-  events(ev) {
-    for (const [slot, opts] of ev) this.play(slot, opts);
+  clip(slot, first, end, { rate = 1, delay = 0 } = {}) {
+    if (slot === SFX.HAND_GRAB && first === 3258 && end === 9373) {
+      this.legacy.events |= THROW;
+    } else if (slot === SFX.LEGEND2 && first === 573 && end === 2953) {
+      // Game batches the three calls. gameplay.asm:2308-2325 fires at 30/21/12.
+      const beat = rate === 104032 / Q16 ? 0 : rate === 87480 / Q16 ? 1 : 2;
+      this.laughs.push({ tick: this.tick + (delay ? beat * 9 : 0), left: 30 - beat * 9 });
+    }
+  }
+
+  playBgm(slot) { this.bgmSlot = slot; }
+  setMusicGain(v) { this.gameOver = v === 0.17; }
+
+  setWhirr(norm, slow = 1) {
+    const gs = this.legacy;
+    switch (this.bgmSlot) {
+      case SFX.BGM_TITLE: gs.state = STATE.TITLE; break;
+      case SFX.BGM_SHOP: gs.state = STATE.SHOP; break;
+      case SFX.BGM_CLEAR: gs.state = STATE.CLEAR; break;
+      case SFX.BGM_TUTORIAL: gs.state = STATE.TUTORIAL; break;
+      case SFX.BGM_LOOP: gs.state = this.gameOver ? STATE.OVER : STATE.PLAY; break;
+      default: gs.state = STATE.LEGEND;
+    }
+    gs.rpm = norm;
+    gs.slow = slow;
+    gs.panic = norm - 1; // sim.js player.panic threshold
+    if (gs.state !== STATE.PLAY) this.laughs.length = 0;
+    while (this.laughs.length && this.laughs[0].tick <= this.tick) {
+      gs.laugh = this.laughs.shift().left;
+      gs.events |= LAUGH;
+    }
+    const blocks = this.pump(gs);
+    gs.events = 0;
+    return blocks;
   }
 }

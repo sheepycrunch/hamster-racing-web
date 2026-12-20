@@ -95,7 +95,9 @@ export function parseHpk(buf) {
   if (buf.byteLength < 8 || tag(dv, 0) !== 'HPAK') throw new Error('not an HPAK file');
   const count = dv.getUint32(4, true);
   if (count > TOTAL_ASSETS || 8 + count * 16 > buf.byteLength) throw new Error('bad HPAK directory');
-  const pack = { meshes: [], textures: [], sfx: [], errors: [], loaded: 0, count };
+  // Keep the original packed vertices, signed PCM and BGRA bytes for the
+  // shared ASM renderer. Only validated records may populate its pointers.
+  const pack = { meshes: [], textures: [], sfx: [], errors: [], loaded: 0, count, bytes: new Uint8Array(buf), records: [] };
   const seen = new Set();
   for (let e = 0; e < count; e++) {
     const o = 8 + e * 16;
@@ -111,6 +113,7 @@ export function parseHpk(buf) {
       else if (kind === 2 && slot < SFX_NAMES.length) pack.sfx[slot] = { name: SFX_NAMES[slot], ...parseSfx(buf, off, size, slot) };
       else throw new Error('unknown kind/slot');
       seen.add(key);
+      pack.records.push({ kind, slot, off, size });
       pack.loaded++;
     } catch (err) {
       pack.errors.push(`entry ${e} (kind ${kind} slot ${slot}): ${err.message}`);

@@ -1,12 +1,22 @@
-// 320x240 CPU software rasterizer, a JS port of the raster.asm feature set:
-// Z-buffer, affine (PS1) UV mapping, Gouraud light, vertex snap jitter,
-// 4x4 Bayer dither to 15-bit colour, black colour-key, fog. Zero GPU work:
-// the frame is pushed with putImageData and upscaled 3x by CSS (pixelated).
-// No DOM access in this module so Node tests can render frames headlessly.
+// Instrumentable JS rasterizer for mesh, rig and effect tests. The browser,
+// previews and parity captures call raster_render_frame via core.js.
 import { HUD_FONT } from './font.js';
 
 export const W = 320, H = 240;
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+const NEAR = .15, FAR = 140;
+const Z_BIAS = 65534 * FAR / (FAR - NEAR), Z_MUL = NEAR * Z_BIAS;
+function nearest(x) {
+  const n = Math.floor(x);
+  return n + (x - n === .5 ? n & 1 : +(x - n > .5));
+}
+function z16(z) {
+  return z > FAR ? 65535 : Math.max(0, nearest(Z_BIAS - Z_MUL / z));
+}
+function quantize(channel, shift) {
+  const c = Math.max(0, Math.min(255, channel + shift)) & 248;
+  return c | (c >> 5);
+}
 
 // ---------- tiny row-major 4x4 matrix helpers ----------
 export const m4 = {
@@ -41,9 +51,11 @@ export const m4 = {
 export class Raster {
   constructor() {
     this.fb = new Uint32Array(W * H);
+    // Keep the camera-space depth for the scene probes. Coverage compares
+    // its projected Z16 value, including the reserved 0xffff clear value.
     this.zb = new Float32Array(W * H);
     this.setLight('arena');
-    this.fog = null; // {near, far, color:[r,g,b]}
+    this.fog = null; // {near, rate, max, color:[r,g,b]}
     this.jitter = true;
     this.dither = true;
     this.trisDrawn = 0;
@@ -54,26 +66,36 @@ export class Raster {
   setLight(kind) {
     const rigs = {
       arena: [[0.426, 0.780, -0.458], 0.49, 0.57, 1.0],
-      title: [[-0.24, 0.97, 0], 0.52, 0.48, 1.0],
+      title: [[-0.24, 0.97077, 0], 0.52, 0.48, 1.0],
       shop: [[-0.34, 0.77, -0.54], 0.70, 0.36, 1.0],
     };
     const [l, a, k, cap] = rigs[kind] || rigs.arena;
-    this.light = norm3(l); this.ambient = a; this.diffuse = k; this.lightCap = cap;
+    this.rig = kind;
+    this.light = l; this.ambient = a; this.diffuse = k; this.lightCap = cap;
   }
 
   // shaders_fx.asm vignette + scanline gain: min(256, 266 - (y-120)^2/256 - (y&1)*16 - (x-160)^2/512)
-  postGain() {
+  postGain(slow = false) {
     if (!this._gain) {
-      this._gain = new Float32Array(W * H);
+      this._gain = new Uint16Array(W * H);
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
-        this._gain[y * W + x] = Math.max(0, Math.min(256, 266 - (y - 120) ** 2 / 256 - (y & 1) * 16 - (x - 160) ** 2 / 512)) / 256;
+        this._gain[y * W + x] = Math.min(256, 266 - ((y - 120) ** 2 >> 8) - (y & 1) * 16 - ((x - 160) ** 2 >> 9));
     }
     const fb = this.fb, gn = this._gain;
     for (let i = 0; i < W * H; i++) {
-      const k = gn[i];
-      if (k >= 1) continue;
       const d = fb[i];
-      fb[i] = (0xff000000 | ((((d >> 16) & 255) * k) << 16) | ((((d >> 8) & 255) * k) << 8) | ((d & 255) * k)) >>> 0;
+      if (d === 0x10cae6f5) { fb[i] = 0xffcae6f5; continue; }
+      let k = gn[i], r = d & 255, g = (d >> 8) & 255, b = (d >> 16) & 255;
+      if (this.dither) {
+        const shift = (BAYER[(((i / W) & 3) << 2) | (i & 3)] >> 1) - 3;
+        r = quantize(r, shift); g = quantize(g, shift); b = quantize(b, shift);
+      }
+      if (slow) {
+        r = Math.max(0, r - 8); g = Math.max(0, g - 4); b = Math.max(0, b - 2);
+        g = Math.min(255, g + (g >> 4)); b = Math.min(255, b + (b >> 4));
+        k -= (256 - k) >> 2;
+      }
+      fb[i] = (0xff000000 | ((b*k >> 8) << 16) | ((g*k >> 8) << 8) | (r*k >> 8)) >>> 0;
     }
   }
 
@@ -113,7 +135,7 @@ export class Raster {
   // Project a world point -> [sx, sy, z] or null if behind the camera.
   project(p) {
     const v = m4.apply(this.view, p[0], p[1], p[2]);
-    if (v[2] < 0.15) return null;
+    if (v[2] < NEAR || v[2] > FAR) return null;
     return [this.cx + v[0] / v[2] * this.focal, this.cy - v[1] / v[2] * this.focal, v[2]];
   }
 
@@ -133,6 +155,12 @@ export class Raster {
     const vy = this._vy && this._vy.length >= vc ? this._vy : (this._vy = new Float32Array(vx.length));
     const vz = this._vz && this._vz.length >= vc ? this._vz : (this._vz = new Float32Array(vx.length));
     const vl = this._vl && this._vl.length >= vc ? this._vl : (this._vl = new Float32Array(vx.length));
+    const rim = this._rim && this._rim.length >= vc ? this._rim : (this._rim = new Float32Array(vx.length));
+    const fog = this.fog, arena = this.rig === 'arena';
+    const plastic = mesh.name === 'saucer' && tex?.name === 'saucer';
+    const fur = mesh.name === 'hamster' || mesh.name?.startsWith('costume_');
+    const albedo = plastic ? .665 : fur || mesh.name === 'seed' || mesh.name?.startsWith('boss_') ? 1 : .94;
+    const gain = plastic ? 248 : fur ? 116 : 62;
     const L = this.light, amb = opts.ambient ?? this.ambient, kd = opts.diffuse ?? this.diffuse, unlit = !!opts.unlit, bright = opts.bright || 0;
     const center = opts.normalCenter;
     const bones = opts.bones;
@@ -145,6 +173,7 @@ export class Raster {
       vx[i] = m[0] * x + m[1] * y + m[2] * z + m[3];
       vy[i] = m[4] * x + m[5] * y + m[6] * z + m[7];
       vz[i] = m[8] * x + m[9] * y + m[10] * z + m[11];
+      rim[i] = 0;
       if (unlit) { vl[i] = 1 + bright; continue; }
       // One radial light field for overlapping meshes, in world space.
       const nx = center ? x : N[i * 3], ny = center ? y : N[i * 3 + 1], nz = center ? z : N[i * 3 + 2];
@@ -155,8 +184,22 @@ export class Raster {
         wz += mw[11] - center[2];
       }
       const il = 1 / (Math.hypot(wx, wy, wz) || 1);
-      const d = (wx * L[0] + wy * L[1] + wz * L[2]) * il;
-      vl[i] = Math.min(this.lightCap, amb + (d > 0 ? d : 0) * kd) + bright;
+      wx *= il; wy *= il; wz *= il;
+      const d = wx * L[0] + wy * L[1] + wz * L[2];
+      let diffuse = Math.min(this.lightCap, amb + Math.max(0, d) * kd);
+      if (arena) {
+        const px = mw[0]*x + mw[1]*y + mw[2]*z + mw[3];
+        const py = mw[4]*x + mw[5]*y + mw[6]*z + mw[7];
+        const pz = mw[8]*x + mw[9]*y + mw[10]*z + mw[11];
+        const dx = this.eye[0]-px, dy = this.eye[1]-py, dz = this.eye[2]-pz;
+        const facing = Math.abs(wx*dx + wy*dy + wz*dz) / (Math.hypot(dx,dy,dz) || 1);
+        const back = Math.max(0, -.485*wx + .790*wy + .375*wz);
+        const beam = Math.max(.13, 1 - .175*((px+1.15)**2 + (pz-.8)**2));
+        const fade = fog ? Math.min(fog.max, Math.max(0, (vz[i]-fog.near)*fog.rate)) : 0;
+        rim[i] = (.53*back + .47*(1-facing)**2)*beam*gain*(1-fade);
+        diffuse = Math.max(mesh.name === 'seed' ? .87 : 0, diffuse * albedo) * (1-fade);
+      }
+      vl[i] = diffuse + bright;
     }
     const idx = mesh.idx, cull = opts.cull !== false;
     const poly = this._poly || (this._poly = []);
@@ -164,25 +207,24 @@ export class Raster {
       const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
       poly.length = 0;
       poly.push(this._vert(a, mesh), this._vert(b, mesh), this._vert(c, mesh));
-      let pts = poly;
-      if (vz[a] < 0.06 || vz[b] < 0.06 || vz[c] < 0.06) {
-        if (vz[a] < 0.06 && vz[b] < 0.06 && vz[c] < 0.06) continue;
-        pts = clipNear(poly, 0.06);
-        if (pts.length < 3) continue;
-      }
+      const pts = clipFrustum(poly, this);
       for (let k = 1; k + 1 < pts.length; k++) this._tri(pts[0], pts[k], pts[k + 1], tex, opts, cull);
     }
   }
 
   _vert(i, mesh) {
-    return { x: this._vx[i], y: this._vy[i], z: this._vz[i], u: mesh.uv[i * 2], v: mesh.uv[i * 2 + 1], l: this._vl[i] };
+    const z = this._vz[i], fog = this.fog;
+    const fade = fog ? Math.min(fog.max, Math.max(0, (z-fog.near)*fog.rate)) : 0;
+    return { x: this._vx[i], y: this._vy[i], z, u: mesh.uv[i * 2], v: mesh.uv[i * 2 + 1],
+      l: this._vl[i], rim: this._rim[i], fade };
   }
 
   _tri(A, B, C, tex, opts, cull) {
     const f = this.focal, jit = this.jitter, cx = this.cx, cy = this.cy;
     const pr = (p) => {
       let sx = cx + p.x / p.z * f, sy = cy - p.y / p.z * f;
-      if (jit) { sx = Math.round(sx); sy = Math.round(sy); } // PS1 integer vertex snap
+      if (jit && opts.keyBlack) { sx = nearest(sx*16)/16; sy = nearest(sy*16)/16; }
+      else if (jit) { sx = nearest(sx*.5)*2; sy = nearest(sy); }
       return sx === sx ? [sx, sy] : [0, 0];
     };
     const [x0, y0] = pr(A), [x1, y1] = pr(B), [x2, y2] = pr(C);
@@ -190,6 +232,10 @@ export class Raster {
     if (area === 0) return;
     // Verified against the real HPAK maps with the right-handed camera.
     if (cull && area > 0) return;
+    // The top-left tie rule is independent of the barycentric gradients.
+    const sign = area < 0 ? 1 : -1;
+    const inclusive = (dx,dy) => dy ? dy * sign > 0 : dx * sign < 0;
+    const e0 = inclusive(x2-x1, y2-y1), e1 = inclusive(x0-x2, y0-y2), e2 = inclusive(x1-x0, y1-y0);
     let minX = Math.max(0, Math.floor(Math.min(x0, x1, x2))), maxX = Math.min(W - 1, Math.ceil(Math.max(x0, x1, x2)));
     let minY = Math.max(0, Math.floor(Math.min(y0, y1, y2))), maxY = Math.min(H - 1, Math.ceil(Math.max(y0, y1, y2)));
     if (minX > maxX || minY > maxY) return;
@@ -203,45 +249,41 @@ export class Raster {
     const tint = opts.tint, tr = tint ? tint[0] : 1, tg = tint ? tint[1] : 1, tb = tint ? tint[2] : 1;
     const col = opts.color;
     const key = !!opts.keyBlack, alpha = opts.alpha ?? 1, zwrite = opts.zwrite !== false, ztest = opts.ztest !== false;
-    const fog = this.fog, dith = this.dither;
+    const fog = this.fog?.color;
     const zbias = opts.zbias || 0, level = opts.ditherLevel ?? 16;
     for (let y = minY; y <= maxY; y++) {
       const py = y + 0.5;
       for (let x = minX; x <= maxX; x++) {
         const px = x + 0.5;
-        let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
-        let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
-        const w2 = 1 - w0 - w1;
-        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+        const w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
+        const w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
+        const w2 = ((x0 - px) * (y1 - py) - (x1 - px) * (y0 - py)) * inv;
+        if (w0 < 0 || w1 < 0 || w2 < 0 || (!w0 && !e0) || (!w1 && !e1) || (!w2 && !e2)) continue;
         if (level < 16 && BAYER[((y & 3) << 2) | (x & 3)] >= level) continue;
         const iz = w0 * iz0 + w1 * iz1 + w2 * iz2;
         const z = 1 / iz - zbias;
         const o = y * W + x;
-        if (ztest && z >= zb[o]) continue;
+        if (ztest && z16(z) >= z16(zb[o])) continue;
         let r, g, b;
         if (tp) {
           // Affine (screen-linear) UVs: the PS1 texture swim.
           const u = w0 * A.u + w1 * B.u + w2 * C.u, v = w0 * A.v + w1 * B.v + w2 * C.v;
-          const ti = (((Math.floor(v * th) & thm) * tw) + (Math.floor(u * tw) & twm)) << 2;
+          const ti = ((((v * th) & thm) * tw) + ((u * tw) & twm)) << 2;
           r = tp[ti]; g = tp[ti + 1]; b = tp[ti + 2];
-          if (key && r + g + b < 40) continue;
+          if (key && !((r | g | b) & 0xf0)) continue;
         } else if (col) { r = col[0]; g = col[1]; b = col[2]; }
         else { r = g = b = 200; }
-        const l = w0 * A.l + w1 * B.l + w2 * C.l;
-        r *= l * tr; g *= l * tg; b *= l * tb;
-        if (fog && z > fog.near) {
-          const k = Math.min(fog.max, (z - fog.near) * fog.rate);
-          r += (fog.color[0] - r) * k; g += (fog.color[1] - g) * k; b += (fog.color[2] - b) * k;
-        }
+        const l = nearest(256 * (w0 * A.l + w1 * B.l + w2 * C.l));
+        const rim = w0*A.rim + w1*B.rim + w2*C.rim;
+        const fade = w0*A.fade + w1*B.fade + w2*C.fade;
+        r = ((r*l >> 8) + nearest(.035*rim + (fog ? fog[0]*fade : 0))) * tr;
+        g = ((g*l >> 8) + nearest(rim + (fog ? fog[1]*fade : 0))) * tg;
+        b = ((b*l >> 8) + nearest(.56*rim + (fog ? fog[2]*fade : 0))) * tb;
         if (alpha < 1) {
           const d = fb[o];
           r = r * alpha + (d & 255) * (1 - alpha);
           g = g * alpha + ((d >> 8) & 255) * (1 - alpha);
           b = b * alpha + ((d >> 16) & 255) * (1 - alpha);
-        }
-        if (dith) {
-          const dv = BAYER[((y & 3) << 2) | (x & 3)] * 0.5 - 4; // +-4 => 15-bit quantise
-          r = (r + dv) & ~7; g = (g + dv) & ~7; b = (b + dv) & ~7;
         }
         r = r < 0 ? 0 : r > 255 ? 255 : r | 0;
         g = g < 0 ? 0 : g > 255 ? 255 : g | 0;
@@ -256,10 +298,9 @@ export class Raster {
   drawPoly(points, rgb, alpha = 1, opts = {}) {
     const vs = points.map(p => {
       const v = m4.apply(this.view, p[0], p[1], p[2]);
-      return { x: v[0], y: v[1], z: v[2], u: 0, v: 0, l: 1 };
+      return { x: v[0], y: v[1], z: v[2], u: 0, v: 0, l: 1, rim: 0, fade: 0 };
     });
-    let pts = vs;
-    if (vs.some(p => p.z < 0.06)) { pts = clipNear(vs, 0.06); if (pts.length < 3) return; }
+    const pts = clipFrustum(vs, this);
     const o = { color: rgb, alpha, zwrite: false, zbias: opts.zbias ?? 0.02, ztest: opts.ztest };
     for (let k = 1; k + 1 < pts.length; k++) this._tri(pts[0], pts[k], pts[k + 1], null, o, false);
   }
@@ -359,18 +400,49 @@ export class Raster {
   }
 }
 
-function clipNear(poly, zn) {
-  const out = [];
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i], b = poly[(i + 1) % poly.length];
-    const ain = a.z >= zn, bin = b.z >= zn;
-    if (ain) out.push(a);
-    if (ain !== bin) {
-      const t = (zn - a.z) / (b.z - a.z);
-      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: zn, u: a.u + (b.u - a.u) * t, v: a.v + (b.v - a.v) * t, l: a.l + (b.l - a.l) * t });
-    }
+function distance(p, plane, r) {
+  switch (plane) {
+    case 5: return FAR - p.z;
+    case 4: return p.z - NEAR;
+    case 3: return (H - r.cy)*p.z + r.focal*p.y;
+    case 2: return r.cx*p.z + r.focal*p.x;
+    case 1: return r.cy*p.z - r.focal*p.y;
+    case 0: return (W - r.cx)*p.z - r.focal*p.x;
   }
-  return out;
+}
+
+function clipFrustum(poly, r) {
+  let any = 0, all = 63;
+  for (const p of poly) {
+    const x = p.x*r.focal + p.z*r.cx, y = p.z*r.cy - p.y*r.focal;
+    const mask = (p.z > FAR ? 32 : 0) | (p.z < NEAR ? 16 : 0) |
+      (y > H*p.z ? 8 : 0) | (x < 0 ? 4 : 0) | (y < 0 ? 2 : 0) | (x > W*p.z ? 1 : 0);
+    all &= mask;
+    any |= mask;
+  }
+  if (all) return [];
+  while (any && poly.length >= 3) {
+    const plane = 31 - Math.clz32(any);
+    any ^= 1 << plane;
+    const out = [];
+    let prev = poly[poly.length-1], d0 = distance(prev, plane, r);
+    for (const p of poly) {
+      const d1 = distance(p, plane, r);
+      if (d0 * d1 < 0) {
+        // Always interpolate from the inside endpoint (raster.asm:6308).
+        const a = d0 > 0 ? prev : p, b = d0 > 0 ? p : prev;
+        const t = d0 > 0 ? d0/(d0-d1) : d1/(d1-d0);
+        out.push({ x: lerp(a.x,b.x,t), y: lerp(a.y,b.y,t), z: lerp(a.z,b.z,t),
+          u: lerp(a.u,b.u,t), v: lerp(a.v,b.v,t), l: lerp(a.l,b.l,t),
+          rim: lerp(a.rim,b.rim,t), fade: lerp(a.fade,b.fade,t) });
+      }
+      if (d1 >= 0) out.push(p);
+      prev = p;
+      d0 = d1;
+    }
+    poly = out;
+  }
+  return poly;
 }
 
 export function lerp(a, b, t) { return a + (b - a) * t; }

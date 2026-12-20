@@ -1,21 +1,21 @@
 // Boot: fetch the real HPAK with progress, wire input/audio, run the 60 Hz loop.
 import { parseHpk, TOTAL_ASSETS } from './hpk.js';
-import { Raster, W, H } from './renderer.js';
+import { abi } from './core.js';
 import { AudioEngine } from './audio.js';
-import { Game } from './game.js';
+import { createGame } from './runtime.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen'), ctx2d = canvas.getContext('2d', { alpha: false });
 const overlay = $('overlay'), status = $('status'), hint = $('hint');
 const barWrap = $('barWrap'), barFill = $('barFill');
-const image = ctx2d.createImageData(W, H);
-const fb8 = new Uint8ClampedArray(image.data.buffer);
+const image = ctx2d.createImageData(abi.FB_WIDTH, abi.FB_HEIGHT);
+const pixels = new Uint32Array(image.data.buffer);
 
-const CANDIDATES = [
-  new URLSearchParams(location.search).get('hpk'),
-  './hamster.hpk',
-  '../assets/export/hamster.hpk',
-].filter(Boolean);
+// The repository server serves /web/ and /assets/. Static builds place the
+// pack next to index.html. Avoid a failed request on either standard route.
+const packs = ['./hamster.hpk', '../assets/export/hamster.hpk'];
+if (/^\/web\/(?:index\.html)?$/.test(location.pathname)) packs.reverse();
+const CANDIDATES = [new URLSearchParams(location.search).get('hpk'), ...packs].filter(Boolean);
 
 async function readWithProgress(res) {
   const total = Number(res.headers.get('content-length')) || 0;
@@ -63,17 +63,25 @@ function showPicker(msg) {
 }
 
 let started = false;
-function start(buf, label) {
+async function start(buf, label) {
   if (started) return;
-  let pack;
-  try { pack = parseHpk(buf); } catch (e) { showPicker('HPAK ERROR: ' + e.message); return; }
-  if (pack.errors.length) console.warn('HPAK record errors', pack.errors);
   started = true;
+  let pack, game, audio;
+  try {
+    pack = parseHpk(buf);
+    if (pack.loaded !== TOTAL_ASSETS) throw new Error(pack.errors[0] || 'Expected 162 assets');
+    audio = new AudioEngine(pack);
+    game = await createGame(pack, audio);
+  } catch (e) {
+    started = false;
+    if (!globalThis.WebAssembly || e instanceof WebAssembly.CompileError) {
+      status.textContent = 'WEBASSEMBLY SIMD REQUIRED';
+      hint.textContent = 'Open this page in a browser with WebAssembly SIMD enabled.';
+    } else showPicker('LOAD ERROR: ' + e.message);
+    return;
+  }
   console.info(`HPAK ${label}: ${pack.loaded}/${TOTAL_ASSETS} assets`);
-  const raster = new Raster();
-  const audio = new AudioEngine(pack);
-  const game = new Game(pack, raster, audio);
-  globalThis.__hamster = { game, raster, audio, pack };
+  globalThis.__hamster = { game, raster: game.r, audio, pack };
   if (barWrap) barWrap.hidden = true;
   status.textContent = 'THE HAMSTER DUMPSTER';
   hint.textContent = 'CLICK OR PRESS ANY KEY TO PLAY';
@@ -82,11 +90,11 @@ function start(buf, label) {
   const q = new URLSearchParams(location.search);
   if (q.has('autostart') || q.has('scene')) overlay.hidden = true;
   if (q.get('scene')) game.debugEnter(q.get('scene'));
-  loop(game, raster);
+  loop(game);
 }
 
 const KEYMAP = { KeyD: 'D', ArrowRight: 'D', KeyA: 'A', ArrowLeft: 'A', KeyW: 'W', ArrowUp: 'W', KeyS: 'S',
-  ArrowDown: 'S', Space: 'SPACE', Enter: 'SPACE', KeyR: 'R', KeyC: 'C', Escape: 'ESC', KeyT: 'T' };
+  ArrowDown: 'S', Space: 'SPACE', Enter: 'SPACE', KeyR: 'R', KeyC: 'C', Escape: 'ESC' };
 
 function wireInput(game, audio) {
   const unlock = () => { audio.unlock(); overlay.hidden = true; canvas.focus(); };
@@ -94,10 +102,10 @@ function wireInput(game, audio) {
     if (e.target instanceof HTMLInputElement) return;
     unlock();
     const k = KEYMAP[e.code];
-    if (k) { e.preventDefault(); if (!e.repeat) game.input.down(k); }
-    else game.input.any();
+    if (k) e.preventDefault();
+    if (!e.repeat) game.input.down(k || '', e.code);
   });
-  window.addEventListener('keyup', (e) => { const k = KEYMAP[e.code]; if (k) game.input.up(k); });
+  window.addEventListener('keyup', (e) => game.input.up(e.code));
   window.addEventListener('blur', () => game.input.clear());
   canvas.addEventListener('pointerdown', (e) => { if (e.button === 0) { unlock(); game.input.click(); } });
   overlay.addEventListener('pointerdown', unlock);
@@ -118,18 +126,19 @@ function wireInput(game, audio) {
   });
 }
 
-function loop(game, raster) {
+function loop(game) {
   const STEP = 1 / 60;
   let last = performance.now(), acc = 0, frames = 0, fpsT = last;
   const fps = $('fps');
   function frame(now) {
-    acc += Math.min(0.25, (now - last) / 1000);
+    // Keep the legend and its first voice together until a user gesture.
+    if (!overlay.hidden) { last = fpsT = now; requestAnimationFrame(frame); return; }
+    acc += Math.min(0.125, (now - last) / 1000);
     last = now;
-    let steps = 0;
-    while (acc >= STEP && steps < 5) { game.tick(STEP); acc -= STEP; steps++; }
-    if (steps === 5) acc = 0;
-    game.render();
-    fb8.set(new Uint8ClampedArray(raster.fb.buffer));
+    if (acc < STEP) { requestAnimationFrame(frame); return; }
+    while (acc >= STEP) { game.tick({ deferAudio: true }); acc -= STEP; }
+    pixels.set(game.render());
+    game.pumpAudio();
     ctx2d.putImageData(image, 0, 0);
     frames++;
     if (now - fpsT > 1000) { fps.textContent = `${frames} FPS`; frames = 0; fpsT = now; }

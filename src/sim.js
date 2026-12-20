@@ -5,7 +5,22 @@
 export const OMEGA100 = 10.4719755, OMEGA_MAX = 20.943951, OMEGA50 = 5.23598775;
 export const TILT = 0.28, SAUCER_R = 4.2, TAU = Math.PI * 2, HOME = Math.PI * 1.5;
 export const BOWL_CUP_COEFF = 0.060, CUP_SLOPE = 2 * BOWL_CUP_COEFF, CRUISE_RADIUS = 2.25;
+export const ROUND_TICKS = 1800, ROUND_SECONDS = ROUND_TICKS / 60;
 const ENTRY_RADIUS = 4.65, ENTRY_TIME = 1.15, MIN_TRACK = 1.05, RIVAL_RIM = 3.85;
+// Match the single-precision accumulator and comparisons in the x64 engine.
+// A rounding difference of one frame can change a pickup, burst or near miss.
+const f = Math.fround;
+const add = (a, b) => f(f(a) + f(b)), sub = (a, b) => f(f(a) - f(b));
+const mul = (a, b) => f(f(a) * f(b)), div = (a, b) => f(f(a) / f(b));
+const sq = x => mul(x, x);
+const sin = a => f(Math.sin(f(a)));
+const cos = a => f(Math.cos(f(a)));
+const shortArc = a => a > f(Math.PI) ? sub(a, TAU) : a < -f(Math.PI) ? add(a, TAU) : a;
+function orbit(a, step) {
+  let next = add(a, step);
+  while (next < 0) next = add(next, TAU);
+  return next >= f(TAU) ? sub(next, TAU) : next;
+}
 export const POSE = { RUN: 0, JUMP: 1, FRONT: 2, BACK: 3, AXEL: 4, SIDE: 5, DASH: 6, DRIFT: 7, ROLL: 8, TITLE: 9, CHARGE: 10 };
 export const ATK = { NONE: 0, DASH: 1, DRIFT: 2, ROLL: 3, CHARGE: 4 };
 // Bit order is shared with engine_abi.inc and the eight shop rows.
@@ -17,34 +32,38 @@ export const TRICK_TEXT = ['', 'FLYING SQUIRREL +50', 'FRONT FLIP +250', 'BACK F
   'BARREL ROLL +200', 'HYPER DASH +150', 'HOT DRIFT +180', 'FORWARD ROLL +160', 'SPIN CHARGE!! +120'];
 const JUMP_V = { [POSE.JUMP]: 7.4, [POSE.FRONT]: 8.6, [POSE.BACK]: 8.4, [POSE.AXEL]: 9.4, [POSE.SIDE]: 6.8 };
 const GRAV = 22, COMBO_TIME = 3.2;
-const LAND_SECS = 0.15, ROLL_SECS = 0.575, ROLY_SPIN = 2 * TAU / ROLL_SECS;
-const countdown = (t, dt) => t - dt > 0.00001 ? t - dt : 0;
+const LAND_SECS = 0.15, ROLL_SECS = 0.575, ROLY_SPIN = 21.85455759;
+const countdown = (t, dt) => { const left = sub(t, dt); return left > 0.00001 ? left : 0; };
 const DIR = { W: 0, D: 1, S: 2, A: 3 };
 
 // Absolute HPAK slots. Negative relative speed closes on the player from behind.
 // Facing is independent of that speed because the dish rotates under both runners.
+export const RFLAG = Object.freeze({ REVERSE: 1, NO_SCORE: 2, BIPED: 4, HANDSTAND: 8, TRAIN: 16, SWEAT: 32 });
 export const ENEMIES = Object.freeze([
-  ['QUAD_RUNNER',    3, 1.00,  0.82],
-  ['QUAD_TURRET',    4, 1.02,  0.74, { fire: 1.70 }],
-  ['BIPED_RUNNER',   5, 1.00,  0.95, { biped: true }],
-  ['BOXER',         32, 1.02,  0.88, { biped: true, melee: 0.75, reach: 0.32 }],
-  ['CLEAVER',       33, 1.04,  0.80, { biped: true, melee: 1.15, reach: 0.42 }],
-  ['KICKBOARD',     34, 1.02,  1.15, { biped: true }],
-  ['WHEELIE_SPIN',  35, 1.02,  0.92, { biped: true }],
-  ['ESCOOTER',      36, 1.04, -1.55, { biped: true }],
-  ['CANE_ELDER',    37, 0.98,  0.42, { noScore: true }],
-  ['HANDSTAND',     38, 1.00,  0.86, { handstand: true }],
-  ['SCOOTER',       40, 1.10, -1.25],
-  ['MOTORCYCLE',    41, 1.14,  2.15, { reverse: true }],
-  ['MINICAR_PISTOL',42, 1.12,  0.96, { fire: 1.45 }],
-  ['KEICAR_SMG',    43, 1.18,  0.84, { fire: 2.30, burst: 3, interval: 0.14 }],
-  ['TRUCK_MG',      44, 1.24,  0.70, { fire: 2.60, burst: 5, interval: 0.11 }],
-  ['TANK_CANNON',   45, 1.30,  0.56, { reverse: true, fire: 2.40, cannon: true }],
-  ['TRAIN_3CAR',    46, 1.14,  0.76, { train: true, hp: 3 }],
-].map(([name, skin, scale, speed, flags], ai) => Object.freeze({
-  name, skin, scale, speed, prop: ai < 10 ? 22 + ai : 54 + ai - 10, ...flags,
+  // name           skin scale   rad/s  stamina (seconds at 1x drain), attack and rig
+  ['QUAD_RUNNER',    3, 1.00,  0.88,  9.6],
+  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 1.55, burst: 3, interval: 0.16, muzzle: 0.75 }],
+  ['BIPED_RUNNER',   5, 1.00,  1.40,  8.6, { biped: true }],
+  ['BOXER',         32, 1.02,  0.98,  9.4, { biped: true, melee: 0.46, duration: 0.22, reach: 0.40 }],
+  ['CLEAVER',       33, 1.04,  0.78,  9.4, { biped: true, melee: 0.66, duration: 0.30, reach: 0.42 }],
+  ['KICKBOARD',     34, 1.02,  1.55,  8.8, { biped: true }],
+  ['WHEELIE_SPIN',  35, 1.02,  1.05,  9.0, { biped: true }],
+  ['ESCOOTER',      36, 1.04, -1.30,  8.6, { biped: true }],
+  ['CANE_ELDER',    37, 0.98,  0.40, 11.0, { noScore: true }],
+  ['HANDSTAND',     38, 1.00,  1.15,  9.0, { handstand: true }],
+  ['SCOOTER',       40, 1.10, -1.05,  9.2],
+  ['MOTORCYCLE',    41, 1.14,  1.90,  8.4, { reverse: true }],
+  ['MINICAR_PISTOL',42, 1.12,  1.00,  9.6, { fire: 1.30, muzzle: 0.62 }],
+  ['KEICAR_SMG',    43, 1.18,  1.30,  9.8, { fire: 1.70, burst: 4, interval: 0.11, muzzle: 0.66 }],
+  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 1.90, burst: 6, interval: 0.085, muzzle: 1.40 }],
+  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.10, cannon: true, muzzle: 0.62 }],
+  ['TRAIN_3CAR',    46, 1.14,  0.72, 11.0, { train: true, hp: 3 }],
+].map(([name, skin, scale, speed, stamina, options = {}], ai) => Object.freeze({
+  name, skin, scale, speed, stamina, prop: ai < 10 ? 22 + ai : 44 + ai, ...options,
+  flags: (options.reverse ? RFLAG.REVERSE : 0) | (options.noScore ? RFLAG.NO_SCORE : 0) |
+    (options.biped ? RFLAG.BIPED : 0) | (options.handstand ? RFLAG.HANDSTAND : 0) | (options.train ? RFLAG.TRAIN : 0),
 })));
-const ENTRY_TIMES = [2.8, 7.8, 13.5, 20.5, 28.5, 36];
+const ENTRY_TIMES = [1.2, 3.2, 5.6, 8.4, 11.6, 15];
 // stage_rosters in rivals.asm, in entry order. Six slots run concurrently.
 export const STAGE_ROSTERS = [
   [0, 8, 2, 9, 5],
@@ -58,8 +77,15 @@ export const STAGE_ROSTERS = [
 ];
 
 function bindEnemy(v, ai) {
-  const { skin, scale, prop, hp = 1 } = ENEMIES[ai];
-  return Object.assign(v, { ai, skin, scale, prop, hp });
+  const { skin, scale, prop, hp = 1, flags } = ENEMIES[ai];
+  return Object.assign(v, { ai, skin, scale, prop, hp, flags, sweat: false });
+}
+
+function rivalSlot(next, i) {
+  return bindEnemy({
+    i, state: 0, next, a: 0, r: 0, lane: 0, h: 0, vy: 0, t: 0, speed: 0, spin: 0, stride: 0, gap: 0,
+    invuln: 0, meleeT: 0, hand: 0, fireCd: 0, shotCd: 0, shotsLeft: 0, lastWave: null, flight: null, tumbleTilt: null,
+  }, 0);
 }
 
 // Car spacing is measured along the lane. Render, swept contacts and waves
@@ -67,13 +93,16 @@ function bindEnemy(v, ai) {
 export function rivalCars(v) {
   if (!ENEMIES[v.ai].train || v.state === 3) return [v];
   const cars = [v];
-  for (let i = 1; i < v.hp; i++) cars.push({ ...v, a: wrap2Pi(v.a + i * 1.15 / v.r) });
+  // Preserve the unwrapped float32 angle until track_gap takes the short
+  // arc. Wrapping before the subtraction changes which car is closest.
+  for (let i = 1; i < v.hp; i++) cars.push({ ...v, a: add(v.a, div(mul(i, 1.15), v.r)) });
   return cars;
 }
 
-// Like track_random, this stream is independent of seed pickups and FX.
-function rivalEntry(tick, slot, variant) {
-  let n = (Math.imul(tick, 0x9e3779b9) + 0x68bc21eb) ^ Math.imul(slot, 0x85ebca6b) ^ Math.imul(variant, 0x1b873593);
+// Counter-based stream shared by track_random and track_emit. Particles
+// never consume an entry roll, even when a full pool drops a burst.
+function trackRandom(tick, stream, variant) {
+  let n = (Math.imul(tick, 0x9e3779b9) + 0x68bc21eb) ^ stream ^ Math.imul(variant, 0x1b873593);
   n = Math.imul(n ^ (n >>> 16), 0x7feb352d);
   return n ^ (n >>> 15);
 }
@@ -84,6 +113,11 @@ const BOSS_WAVES = [null, { every: 126, ttl: 378, speed: 1.0 }, { every: 94, ttl
 
 export const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 export const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+// gameplay.asm EASE rounds both subtractions before multiplying.
+function ease(t) {
+  const x = clamp(t, 0, 1);
+  return mul(sq(x), sub(sub(3, x), x));
+}
 export const wrapPi = (a) => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
 export const wrap2Pi = (a) => { a %= TAU; return a < 0 ? a + TAU : a; };
 
@@ -103,18 +137,78 @@ export function trackSurface(x, worldZ, tilt, polar = null) {
   if (polar) { polar.r = Math.sqrt(rr); polar.a = Math.atan2(z, x); }
   return rr <= SAUCER_R ** 2 + 1e-5 ? 0.9 + BOWL_CUP_COEFF * rr * c + z * s : 0;
 }
-export function rivalPosition(v, tilt) {
-  if (v.flight) return v.flight.P;
-  const P = trackPoint(v.a, v.r, tilt);
-  P[1] += v.h;
-  return P;
+export function rivalPosition(v, tilt = TILT) {
+  return v.flight ? v.flight.P : worldPoint(v.a, v.r, tilt, v.h);
 }
+// Physics rounds each instruction in track_point and track_surface. Keep
+// these projections separate from the continuous camera and mesh helpers:
+// ulp-sized differences accumulate over four constraint passes per frame.
+function worldPoint(a, r, tilt, height = 0) {
+  const z = mul(r, sin(a)), h = mul(BOWL_CUP_COEFF, sq(r)), c = cos(tilt), s = sin(tilt);
+  return [mul(r, cos(a)), add(add(add(0.9, mul(h, c)), mul(z, s)), height), sub(mul(z, c), mul(h, s))];
+}
+function surfaceBelow([x, , Z], tilt, polar) {
+  const c = cos(tilt), s = sin(tilt), b = mul(BOWL_CUP_COEFF, s);
+  const q = add(Z, mul(b, sq(x)));
+  const disc = Math.max(0, sub(sq(c), 4 * mul(b, q)));
+  const z = div(2 * q, add(c, Math.sqrt(disc))), rr = add(sq(x), sq(z));
+  if (polar) { polar.r = Math.sqrt(rr); polar.a = Math.atan2(z, x); }
+  return rr > add(sq(SAUCER_R), 0.00001) ? 0 : add(add(0.9, mul(mul(rr, BOWL_CUP_COEFF), c)), mul(z, s));
+}
+
+// ragdoll.asm: torso, head, cheeks, front and rear paws. The last three
+// columns are inverse mass, tether length and clearance from the plastic.
+const REST = [
+  [0, 0, 0, 0, 0, .135],
+  [0, .245, .032, .8, .24708096, .092],
+  [.115, .220, -.012, 1.2, .24853370, .061], [-.115, .220, -.012, 1.2, .24853370, .061],
+  [.164, .140, -.085, 1.8, .23177791, .026], [-.164, .140, -.085, 1.8, .23177791, .026],
+  [.147, -.172, -.085, 1.8, .24169816, .026], [-.147, -.172, -.085, 1.8, .24169816, .026],
+];
+const LINKS = [
+  [1,2,.12564235], [1,3,.12564235], [2,3,.230], [1,4,.22717834], [1,5,.22717834],
+  [4,6,.31246280], [5,7,.31246280], [4,5,.328], [6,7,.294],
+  ...REST.slice(1).map((row, i) => [0, i + 1, row[4]]),
+];
+function contact(pos, clearance, tilt) {
+  const y = surfaceBelow(pos, tilt);
+  if (y > 0) pos[1] = Math.max(pos[1], add(y, clearance));
+}
+function constrain(nodes) {
+  for (const [i, j, rest] of LINKS) {
+    const a = nodes[i], b = nodes[j], A = a.pos, B = b.pos;
+    const x = sub(B[0], A[0]), y = sub(B[1], A[1]), z = sub(B[2], A[2]);
+    const len = f(Math.sqrt(add(add(sq(x), sq(y)), sq(z))));
+    if (len <= 1e-5) continue;
+    const gain = div(sub(len, rest), mul(add(a.inv, b.inv), len));
+    for (let k = 0; k < 3; k++) {
+      const delta = mul(sub(B[k], A[k]), gain);
+      A[k] = add(A[k], mul(delta, a.inv));
+      B[k] = sub(B[k], mul(delta, b.inv));
+    }
+  }
+}
+
 /** Radial push of the spinning bowl (motion in physics.asm). */
 export function outward(w) {
-  const x = w / OMEGA100;
-  return x < 1 ? 0.42 * x * x + 64.5 * Math.max(x - 0.8, 0) ** 2 : 3.22 + 2.58 * (x - 1);
+  const x = div(w, OMEGA100);
+  return x < 1 ? add(mul(0.42, sq(x)), mul(64.5, sq(Math.max(sub(x, 0.8), 0)))) : add(3.22, mul(2.58, sub(x, 1)));
 }
-export const gap2 = (a1, r1, a2, r2) => r1 * r1 + r2 * r2 - 2 * r1 * r2 * Math.cos(a1 - a2);
+export const gap2 = (a1, r1, a2, r2) => add(sq(sub(r1, r2)), mul(mul(sq(2 * sin(sub(a1, a2) / 2)), r2), r1));
+
+// The native pools reuse the first vacant slot. Stable ordering matters when
+// several seeds overlap the sweep (one pickup) or two rounds arrive together.
+function insertSlot(pool, obj) {
+  let i = 0;
+  while (i < pool.length && (pool[i].slot ?? i) === i) i++;
+  obj.slot = i;
+  pool.splice(i, 0, obj);
+}
+
+function throttle(t, period, duration, gain) {
+  const phase = sub(t, mul(Math.trunc(div(t, period)), period));
+  return phase < f(duration) ? add(1, mul(sin(div(mul(phase, Math.PI), duration)), gain)) : 1;
+}
 
 /** Deterministic xorshift32 (GS_TITLE_RNG style) so tests are reproducible. */
 export class Rng {
@@ -129,7 +223,7 @@ export class Sim {
   constructor(mode = 'stage', opts = {}) {
     this.mode = mode;                 // 'stage' | 'tutorial' | 'boss'
     this.ownedSkills = (opts.skills ?? 0) & SKILL_MASK;
-    this.rng = new Rng(opts.seed ?? 12345);
+    this.fxSeed = opts.seed ?? 12345;
     this.rivalSeed = opts.seed ?? 0;
     this.stage = STAGE_ROSTERS[opts.stage] ? opts.stage : 0;
     this.roster = STAGE_ROSTERS[this.stage];
@@ -140,20 +234,23 @@ export class Sim {
   emit(type, data = {}) { this.events.push({ type, ...data }); }
 
   reset() {
-    this.tick = 0; this.time = 0;
+    this.tick = 0; this.time = 0; this.finished = false; this.banked = false; this.rank = null;
+    this.events.length = 0;
+    this.rng = new Rng(this.fxSeed);
     this.inputTick = 0; this.queuedJump = null; this.queuedAttack = ATK.NONE;
     this.saucerAngle = 0; this.omega = 2.2; this.wobble = 0;
     this.p = {
       a: HOME, r: CRUISE_RADIUS, vr: 0, h: 0, vy: 0, pose: POSE.RUN, yaw: Math.PI - HOME, pitch: 0, roll: 0,
-      stride: 0, strideRate: 0, stability: 1, panic: 0, squash: 1, spinYaw: 0, sideSpin: 0,
+      stride: 0, strideRate: 4, stability: 1, panic: 0, squash: 1, spinYaw: 0, sideSpin: 0,
       offTimer: 0, running: false, airPitch: 0, airRoll: 0, airYaw: 0,
     };
     this.attack = ATK.NONE; this.dashSpeed = 0; this.coast = 0; this.lastDTick = -99;
     this.rollTimer = 0; this.landWindow = 0; this.prelandD = 0;
     this.rollDustT = 0; this.rollPaw = -1;
-    this.driftTimer = 0; this.driftDir = 0; this.driftHot = false; this.pumpKey = null; this.pumpTick = -99; this.pumpCount = 0;
+    this.driftTimer = 0; this.driftDir = 0; this.driftHot = false; this.driftPoint = null;
+    this.pumpKey = null; this.pumpTick = -99; this.pumpCount = 0;
     this.chargeT = 0; this.ring = []; this.lastATick = -99;
-    this.wsTap = 0; this.wsHold = 0; this.wsDir = 0;
+    this.wsTap = 0; this.wsHold = 0; this.wsDir = 0; this.wHold = this.sHold = 0;
     this.score = 0; this.combo = 1; this.comboTimer = 0; this.comboPop = 0; this.hist = [];
     this.trick = 0; this.trickPts = 0; this.trickTimer = 0; this.laps = 0; this.lapAccum = 0; this.survive = 0;
     this.hits = 0; this.bonkCd = 0; this.flash = 0; this.shake = 0; this.lastKo = 2; this.nearMisses = 0;
@@ -161,186 +258,275 @@ export class Sim {
     this.shock = null;                // {x,y,z,r,t}
     this.enemyProjs = [];
     this.rosterCursor = 0;
-    this.rivals = ENTRY_TIMES.map((next, i) => bindEnemy({
-      i, state: 0, next, a: 0, r: 0, lane: 0, h: 0, vy: 0, t: 0, speed: 0, spin: 0, stride: 0, gap: 0,
-    }, 0));
+    this.rivals = ENTRY_TIMES.map(rivalSlot);
     this.caption = null; this.captionT = 0;
     this.slowmo = 1; this.slowT = 0; this.slowCd = 0;
     this.fail = null;                 // {kind:'spinout'|'eject', t, pos, vel, rot, spin}
-    this.ghosts = []; this.dust = []; this.particles = [];
+    this.ghosts = []; this.ghostTicks = 0; this.dust = []; this.particles = []; this.fxSlots = new Uint8Array(128);
     this.cine = null;
     this.tutStep = 0; this.tutProg = 0; this.tutDone = 0; this.tutSeenW = false; this.tutSeenS = false;
     this.boss = this.mode === 'boss' ? this._bossInit() : null;
+    this._pose(1 / 60);
     if (this.mode === 'stage') this._seedsFill(true);
   }
 
-  // ---------------- per-tick entry ----------------
-  step(inp, dt = 1 / 60) {
+  // Game.stepSim calls exactly one of these per display frame. A held
+  // frame advances the survival clock and samples edges, but has no motion.
+  step(inp, dt = 1 / 60) { this._frame(inp, dt, true); }
+  bufferInput(inp, dt = 1 / 60) { this._frame(inp, dt, false); }
+
+  _frame(inp, dt, simulate) {
     this.events.length = 0;
-    this.tick++;
-    // boss_entrance runs without player physics. Begin the first counter
-    // at the same position as the native 60 Hz replay.
-    if (this.boss?.result) { this._bossStep(dt); return; }
-    if (this.boss?.phase === 0) { this._bossStep(dt); return; }
-    if (!this.fail && (this.mode === 'stage' || this.mode === 'boss')) {
-      // As in game_tick, the 45th second freezes the result without another payout.
-      const tick = this.boss ? this.boss.fight + 1 : this.tick;
-      if (this.mode === 'stage') this.survive = tick / 60;
-      if (tick === 2700 && this.p.r <= SAUCER_R) {
-        if (this.boss) { this.boss.fight = tick; this.survive = 45; this._bossEnd(false); }
+    this.time = ++this.tick / 60;
+    this._timers(dt);
+    if (simulate) this._stepFx(dt);
+    if (this.boss?.result || this.boss?.phase === 0) { this._bossStep(dt); return; }
+    if (this.finished) { this._jog(dt); return; }
+    if (this.fail) {
+      if (this.fail.over) {
+        // Game over coasts the dish without moving the settled skeleton.
+        this.omega = mul(this.omega, .96);
+        if (this.omega <= f(.005)) this.omega = 0;
+        this._spin(dt);
         return;
       }
-      if (tick < 2700 && tick % 60 === 0) this.score += 120;
-    }
-    if (this.shock) {
-      this.shock.t = countdown(this.shock.t, dt);
-      this.shock.r = Math.min(2.4, this.shock.r + 0.1025);
-      if (!this.shock.t) this.shock = null;
-    }
-    if (this.fail) {
-      this._stepFail(dt); this._timers(dt); this._stepFx(dt); this._spin(dt);
-      if (this.boss?.phase) this._bossOrbs(dt);
-      else if (this.mode === 'stage') this._rivals(dt);
+      this.fail.t = (Math.round(this.fail.t * 60) + 1) / 60;
+      if (simulate) {
+        this._stepFail(dt);
+        if (this.mode === 'stage') this._rivals(dt);
+      }
+      if (!this.fail.over) this._failureShake();
       return;
     }
-    this._spin(dt);
+    if (this.mode !== 'tutorial') {
+      // A pre-existing crossing beats even the final tick or a slow-mo hold.
+      if (f(this.p.r) > f(SAUCER_R)) {
+        this.bonkCd = countdown(this.bonkCd, dt);
+        this._failEject();
+        return;
+      }
+      const tick = this.boss ? ++this.boss.fight : this.tick;
+      this.survive = Math.min(ROUND_TICKS, tick) / 60;
+      if (tick >= ROUND_TICKS) {
+        if (this.boss) this._bossEnd(false);
+        else this._finish();
+        return;
+      }
+      if (tick % 60 === 0) this.score += 120;
+      this.trickTimer = countdown(this.trickTimer, dt);
+      if (!this.trickTimer) this.trick = TRICK.NONE;
+      this.comboTimer = countdown(this.comboTimer, dt);
+      if (!this.comboTimer) { this.combo = 1; this.hist.length = 0; }
+      this.lastKo = (Math.round(this.lastKo * 60) + 1) / 60;
+      if (!simulate) {
+        const pose = this.p.pose, sway = this.driftDir;
+        this._sampleInput(inp, dt);
+        if (pose !== this.p.pose || sway !== this.driftDir) this._pose(dt);
+        this._running(inp.held);
+        return;
+      }
+      this.bonkCd = countdown(this.bonkCd, dt);
+    } else {
+      this._tutorial(inp, dt);
+      if (this.tutDone >= 2.2) return;
+    }
     this.p.prevA = this.p.a; this.p.prevR = this.p.r;
     this._player(inp, dt);
-    if (this.fail) { this._stepFx(dt); return; }
+    if (this.fail) return;
     if (this.mode === 'stage') {
       this._seedsStep(dt);
       if (this.trickTimer === 1.2 && this.trick > TRICK.JUMP) this._dropSeed(false);
       this._laps(dt);
       this._seedsFill(false);
-      this._rivals(dt);
-    } else if (this.mode === 'tutorial') {
-      this._tutorial(inp, dt);
-    } else if (this.mode === 'boss') {
-      this._bossStep(dt);
-    }
-    this._timers(dt);
-    this._stepFx(dt);
+      // game_tick temporarily substitutes 32 for GS_SAUCER_OMEGA_MAX
+      // around rivals_step. Its stamina calculation sees that same value.
+      const firstEvent = this.events.length;
+      this._rivals(dt, 32);
+      if (this.events.some((e, i) => i >= firstEvent && e.type === 'bump')) return;
+      this._recover();
+      if (!this.slowCd && this.omega > mul(0.68, OMEGA_MAX) && this.events.some(e => e.type === 'nearmiss')) {
+        this.slow(0.35, 0.16); this.slowCd = 3;
+      }
+    } else if (this.boss) this._bossStep(dt);
+  }
+
+  _recover() {
+    this.p.stability = Math.min(1, add(this.p.stability, Math.min(mul(this.omega, 0.00066666667), 0.002)));
   }
 
   _spin(dt) {
-    this.saucerAngle = wrap2Pi(this.saucerAngle + this.omega * dt);
-    this.wobble = Math.sin(2 * this.saucerAngle) * this.omega * 0.00096;
+    this.saucerAngle = orbit(this.saucerAngle, mul(this.omega, dt));
+    this.wobble = mul(mul(sin(2 * this.saucerAngle), this.omega), 0.00096);
+    this.p.panic = clamp(sub(div(this.omega, OMEGA100), 1), 0, 1);
   }
-  get tilt() { return TILT + this.wobble; }
+  get tilt() { return add(TILT, this.wobble); }
 
   _timers(dt) {
-    if (this.comboTimer > 0) { this.comboTimer -= dt; if (this.comboTimer <= 0) { this.combo = 1; this.hist = []; this.comboTimer = 0; } }
-    this.comboPop = Math.max(0, this.comboPop - dt * 4);
-    this.trickTimer = Math.max(0, this.trickTimer - dt);
-    this.captionT = Math.max(0, this.captionT - dt); if (!this.captionT) this.caption = null;
-    this.bonkCd = Math.max(0, this.bonkCd - dt);
-    this.flash = Math.max(0, this.flash - dt);
-    this.shake = Math.max(0, this.shake - dt * 1.6);
-    this.lastKo += dt;
-    this.slowCd = Math.max(0, this.slowCd - dt);
-    if (this.slowT > 0) { this.slowT -= dt; if (this.slowT <= 0) this.slowmo = 1; }
-    if (this.cine) { this.cine.t -= dt; if (this.cine.t <= 0) this.cine = null; }
+    this.comboPop = countdown(this.comboPop, 3.5 * dt);
+    this.captionT = countdown(this.captionT, dt); if (!this.captionT) this.caption = null;
+    this.flash = countdown(this.flash, 1 / 33);
+    this.shake = countdown(this.shake, 0.025);
+    if (this.shock) {
+      this.shock.t = countdown(this.shock.t, dt);
+      this.shock.r = Math.min(2.4, add(this.shock.r, 0.1025));
+      if (!this.shock.t) this.shock = null;
+    }
+    this.slowCd = countdown(this.slowCd, dt);
+    this.slowT = countdown(this.slowT, dt);
+    if (!this.slowT) this.slowmo = 1;
+    if (this.cine) {
+      this.cine.t = countdown(this.cine.t, dt);
+      if (!this.cine.t) this.cine = null;
+    }
+  }
+
+  _endRun() {
+    this._endDrift();
+    this.attack = this.queuedAttack = ATK.NONE;
+    this.queuedJump = this.cine = null;
+    this.chargeT = this.p.spinYaw = this.coast = this.dashSpeed = this.rollTimer = 0;
+    this.ghosts.length = this.ghostTicks = 0;
+    this.landWindow = this.prelandD = this.trickTimer = 0;
+    this.p.vr = this.p.vy = 0; this.p.pose = POSE.RUN;
+  }
+
+  _finish() {
+    this._endRun();
+    this.finished = true;
+    this.rank = this.boss?.result === 'win' ? 'S' : rankFor(this.score, this.hits);
+    this.p.h = this.flash = this.shake = this.slowT = 0;
+    this.p.running = true; this.slowmo = 1;
+    this._jog(1 / 60);
+    this.seeds.length = this.enemyProjs.length = this.particles.length = this.dust.length = 0;
+    for (const v of this.rivals) Object.assign(v, rivalSlot(Infinity, v.i), { hp: 0 });
+    this.setCaption(this.boss ? 'BOSS CLEAR!!' : 'STAGE CLEAR!!', 4);
+    this.fxSlots.fill(0);
+    const P = this.playerPos();
+    this._emitAt(P, 0x04ffda35, 32);
+    this._emitAt(P, 0x0344ed74, 24);
+    this._emitAt(P, 0x04ffffff, 24);
+    for (const q of this.particles) {
+      q.vx = mul(q.vx, 1.45); q.vy = mul(q.vy, 1.65); q.vz = mul(q.vz, 1.45);
+      q.max = q.life = mul(q.life, 1.85);
+    }
+  }
+
+  _jog(dt) {
+    const p = this.p;
+    this.omega = Math.max(2.2, sub(this.omega, mul(add(0.85, mul(0.34, this.omega)), dt)));
+    p.a = orbit(p.a, -mul(mul(this.omega, 0.26), dt));
+    p.r = add(p.r, mul(sub(CRUISE_RADIUS, p.r), 0.065));
+    this._spin(dt); p.panic = 0;
+    p.strideRate = mul(12, div(this.omega, OMEGA_MAX));
+    this._stride(dt);
   }
 
   setCaption(text, t, color) { this.caption = { text, color }; this.captionT = t; }
   slow(scale, t) { this.slowmo = scale; this.slowT = t; }
-  cut(id, dur) { this.cine = { id, t: dur, dur }; }
+  cut(id, dur) {
+    if (!this.boss) this.cine = { id, t: dur, dur, param: div(this.omega, OMEGA_MAX) };
+  }
 
-  // Like physics_buffer, sample every display frame, including slow-motion
-  // holds. Only _player can spend a queued action or advance a landing.
-  bufferInput({ held, edge, rel }, dt = 1 / 60) {
-    if (this.fail) return;
+  _sampleInput({ held, edge, rel }, dt) {
     this.inputTick++;
-    const p = this.p, skills = this.mode === 'tutorial' ? 0 : this.ownedSkills;
-    const grounded = p.h <= 0;
-    this.coast = countdown(this.coast, dt);
-    if (rel.has('D') && this.omega >= 8.37758) this.coast = 0.5;
-
-    // --- W/S tap window (side roll) ---
-    this.wsTap = countdown(this.wsTap, dt);
-    for (const k of ['W', 'S']) if (rel.has(k)) { if (this.wsHold <= 0.32) { this.wsTap = 0.18; this.wsDir = k === 'W' ? -1 : 1; } }
-    if (held.has('W') || held.has('S')) this.wsHold += dt; else this.wsHold = 0;
-    for (const k of ['W', 'S']) if (edge.has(k)) this.wsHold = 0;
-    if (edge.has('A')) this.lastATick = this.inputTick;
-
-    // Space still consumes the last visible tick of a grounded charge.
+    const p = this.p, skills = this.ownedSkills;
+    const grounded = !p.h && !p.vy;
     const jump = grounded && edge.has('SPACE');
-    const rolling = this.attack === ATK.ROLL || this.queuedAttack === ATK.ROLL;
-    if (this.attack === ATK.CHARGE && !jump) {
+    if (this.mode === 'tutorial') {
+      if (jump) this.queuedJump = { pose: POSE.JUMP };
+      return;
+    }
+    this.coast = countdown(this.coast, dt);
+    if (rel.has('D') && f(this.omega) >= f(8.37758041)) this.coast = 0.5;
+    if (this.attack === ATK.CHARGE) {
+      // A last-frame Space still consumes the visible spin.
+      if (jump) {
+        this.ring.length = 0;
+        this.queuedJump = { pose: skills & SKILL.AXEL ? POSE.AXEL : POSE.JUMP };
+        this._endDrift();
+        return;
+      }
       this.chargeT = countdown(this.chargeT, dt);
       if (!this.chargeT) { this.attack = ATK.NONE; p.pose = POSE.RUN; p.spinYaw = 0; }
     }
 
-    // Test the edge before ageing either clock. A held D cannot retrigger.
-    const rollKey = edge.has('D') && (skills & SKILL.ROLL) && this.attack !== ATK.CHARGE;
-    if (rollKey && !grounded) this.prelandD = LAND_SECS;
-    const rollNow = rollKey && grounded && this.landWindow > 0;
-
-    // Keep even a locked circle recognizable until Space. Its last A or
-    // W/S edge must never substitute a purchased flip for a basic jump.
-    if (!rolling && edge.size) this._sampleWheel(edge);
-    const circle = grounded && !rolling && (jump || this.ring.at(-1)?.t === this.inputTick) && this._circleDone();
-    const charge = circle && (skills & SKILL.SPIN_CHARGE);
-    if (charge || (jump && this.attack === ATK.CHARGE)) this.ring.length = 0;
-
-    if (jump) {
-      let pose = POSE.JUMP;
-      const w = held.has('W') || edge.has('W'), s = held.has('S') || edge.has('S');
-      if (circle || this.attack === ATK.CHARGE) {
-        if ((skills & SKILL.SPIN_CHARGE) && (skills & SKILL.AXEL)) pose = POSE.AXEL;
-      } else if (this.wsTap > 0 || (w !== s && (this.wsHold <= 0.28 || edge.has('W') || edge.has('S')))) {
-        if (skills & SKILL.BARREL_ROLL) pose = POSE.SIDE;
-        this.wsTap = 0;
-      } else if (this.attack === ATK.DASH) {
-        if (skills & SKILL.FRONTFLIP) pose = POSE.FRONT;
-      } else if ((skills & SKILL.BACKFLIP) && this.inputTick - this.lastATick <= 15) pose = POSE.BACK;
-      if (!this.queuedJump || pose === POSE.AXEL) this.queuedJump = { pose, held, edge };
-      return;
+    // Each steering finger has its own hold clock. A joint release has
+    // no direction. An earlier short tap wins over an opposite held key.
+    this.wsTap = countdown(this.wsTap, dt);
+    if (!this.wsTap) this.wsDir = 0;
+    const upW = rel.has('W'), upS = rel.has('S');
+    if (upW !== upS && (upW ? this.wHold : this.sHold) <= f(0.32)) {
+      this.wsTap = 0.18; this.wsDir = upW ? -1 : 1;
     }
-    if (!grounded || this.queuedJump || rolling) return;
-    // Completing the whole wheel takes priority over a lone landing D.
-    if (rollNow && !charge) {
-      this.lastDTick = -99; this.queuedAttack = ATK.ROLL;
-    } else if (charge) {
-      if (this.attack === ATK.DRIFT) this._endDrift();
-      this.lastDTick = -99; this.landWindow = 0; this.chargeT = 0.65;
-      if (this.attack !== ATK.CHARGE) {
-        this.queuedAttack = this.attack = ATK.CHARGE;
-        p.pose = POSE.CHARGE; this.dashSpeed = 0;
-        this.cut('charge', 0.30);
-      }
-    } else if (this.attack !== ATK.CHARGE) {
-      if ((skills & SKILL.DASH) && edge.has('D')) {
+    if (upW) this.wHold = 0;
+    if (upS) this.sHold = 0;
+    if (held.has('W')) this.wHold = add(this.wHold, dt);
+    if (held.has('S')) this.sHold = add(this.sHold, dt);
+    this.wsHold = Math.max(this.wHold, this.sHold);
+    if (edge.has('A')) this.lastATick = this.inputTick;
+
+    const rolling = this.attack === ATK.ROLL || this.queuedAttack === ATK.ROLL;
+    if (!rolling && edge.has('D') && this.attack !== ATK.CHARGE) {
+      if (!grounded) {
+        if (skills & SKILL.ROLL) this.prelandD = LAND_SECS;
+      } else if ((skills & SKILL.ROLL) && this.landWindow > 0) {
+        this.lastDTick = -99; this.queuedAttack = ATK.ROLL;
+      } else if (skills & SKILL.DASH) {
         if (this.inputTick - this.lastDTick <= 13) {
           this.queuedAttack = ATK.DASH; this.lastDTick = -99;
         } else this.lastDTick = this.inputTick;
       }
-      if (this.queuedAttack === ATK.DASH || this.attack === ATK.DASH) {
-        if (this.attack === ATK.DRIFT) this._endDrift();
-        this.pumpCount = 0;
-      } else if (skills & SKILL.DRIFT) {
-        if (this.attack === ATK.DRIFT) {
-          this.driftTimer = countdown(this.driftTimer, dt);
-          if (!this.driftTimer || this.omega <= OMEGA50) this._endDrift();
-        }
-        this._pump(edge);
-      }
     }
+
+    // Even a locked wheel masks its final A or W/S. A completed circle
+    // outranks DD and a lone landing D, but cannot overwrite a queued jump.
+    if (!rolling && edge.size) this._sampleWheel(edge);
+    const circle = grounded && !rolling && (jump || this.ring.at(-1)?.t === this.inputTick) && this._circleDone();
+    if (circle && (skills & SKILL.SPIN_CHARGE) && !jump && !this.queuedJump) {
+      this.ring.length = 0;
+      this.lastDTick = -99; this.landWindow = 0; this.chargeT = 0.65;
+      if (this.attack !== ATK.CHARGE) {
+        this.queuedAttack = this.attack = ATK.CHARGE;
+        p.pose = POSE.CHARGE; p.spinYaw = this.dashSpeed = 0;
+        this.cut('charge', 0.30);
+      }
+    } else if (jump && (circle || !this.queuedJump)) {
+      let pose = POSE.JUMP, dir = this.wsDir;
+      const w = held.has('W') || edge.has('W'), s = held.has('S') || edge.has('S');
+      if (circle) {
+        if (skills & SKILL.SPIN_CHARGE) {
+          this.ring.length = 0;
+          if (skills & SKILL.AXEL) pose = POSE.AXEL;
+        }
+      } else if (this.wsTap || (w !== s && ((w ? this.wHold : this.sHold) <= f(0.28) || edge.has(w ? 'W' : 'S')))) {
+        if (!this.wsTap) dir = w ? -1 : 1;
+        if (skills & SKILL.BARREL_ROLL) pose = POSE.SIDE;
+        this.wsTap = this.wsDir = 0;
+      } else if (this.attack === ATK.DASH) {
+        if (skills & SKILL.FRONTFLIP) pose = POSE.FRONT;
+      } else if ((skills & SKILL.BACKFLIP) && this.inputTick - this.lastATick <= 15) pose = POSE.BACK;
+      this.queuedJump = { pose, dir };
+    }
+
+    if (!(skills & SKILL.DRIFT) || !grounded || this.queuedJump || this.queuedAttack === ATK.ROLL ||
+        this.queuedAttack === ATK.DASH || (this.attack && this.attack !== ATK.DRIFT) || f(this.omega) < f(OMEGA50)) {
+      this._endDrift();
+    } else this._pump(edge, dt);
   }
 
   _player(inp, dt) {
     const p = this.p, held = inp.held, tut = this.mode === 'tutorial';
     const wMax = tut ? 0.4 * OMEGA_MAX : OMEGA_MAX;
-    this.bufferInput(inp, dt);
+    this._sampleInput(inp, dt);
     const jump = this.queuedJump, attack = this.queuedAttack;
     this.queuedJump = null; this.queuedAttack = ATK.NONE;
-    this.landWindow = countdown(this.landWindow, dt);
     let axelLanded = false;
+    if (!p.h && !p.vy) this.landWindow = countdown(this.landWindow, dt);
     if (jump) {
-      this._launch(jump.pose, jump.held, jump.edge);
-    } else if (p.h > 0) {
-      // _launch supplied the first frame's height. Gravity begins next tick.
-      p.vy -= GRAV * dt; p.h += p.vy * dt;
+      this._launch(jump.pose, jump.dir, dt);
+    } else if (p.h || p.vy) {
+      // Gravity starts on the tick after takeoff.
+      p.vy = sub(p.vy, mul(GRAV, dt)); p.h = add(p.h, mul(p.vy, dt));
       if (p.h <= 0) {
         axelLanded = p.pose === POSE.AXEL;
         this._land();
@@ -356,106 +542,143 @@ export class Sim {
     } else if (attack === ATK.DRIFT) {
       this._award(TRICK.DRIFT);
     } else if (attack === ATK.DASH) {
-      this.omega = Math.min(this.omega + 3, OMEGA_MAX); this.coast = 0.5; this.dashSpeed = 7.2;
+      this.omega = Math.min(add(this.omega, 3), OMEGA_MAX); this.coast = 0.5; this.dashSpeed = 7.2;
       this.attack = ATK.DASH; p.pose = POSE.DASH; this._award(TRICK.DASH);
     } else if (this.attack === ATK.DASH) {
-      this.dashSpeed *= 0.84;
+      this.dashSpeed = mul(this.dashSpeed, 0.84);
       if (this.dashSpeed <= 1.5) { this.dashSpeed = 0; this.attack = ATK.NONE; p.pose = POSE.RUN; }
     }
 
-    if (p.pose === POSE.FRONT) p.airPitch += 16 * dt;
-    else if (p.pose === POSE.BACK) p.airPitch -= 15 * dt;
-    else if (p.pose === POSE.SIDE) p.airRoll += p.sideSpin * dt;
-    else if (p.pose === POSE.AXEL) p.airYaw += 28 * dt;
-    else if (p.pose === POSE.CHARGE) p.spinYaw += 24 * dt;
+    if (p.pose === POSE.CHARGE) p.spinYaw = add(p.spinYaw, mul(24, dt));
+    if (p.stability <= 0 && this.attack !== ATK.DASH && !tut) { this._failSpinout(); return; }
 
-    // Only feet on the dish can accelerate it. Circle keys cannot brake
-    // or accelerate the bearing while the charge is spinning.
-    if (p.h <= 0) {
-      if (this.attack === ATK.CHARGE || (this.attack === ATK.DRIFT && !held.has('D')))
-        this.omega = Math.max(this.omega - 0.45 * dt, Math.min(this.omega, OMEGA50));
-      else if (held.has('A')) { this.omega -= 10 * dt; this.coast = 0; }
-      else if (held.has('D')) this.omega += (2.2 + Math.max(this.omega - 7, 0) * 0.64 + this.dashSpeed) * dt;
-      else if (this.coast <= 0) this.omega -= (0.85 + 0.34 * this.omega) * dt;
+    if (!p.h && !p.vy) {
+      if (this.attack === ATK.CHARGE || (this.attack === ATK.DRIFT && !held.has('D'))) {
+        // A successful pump holds speed on its own frame.
+        if (this.attack !== ATK.DRIFT || this.driftTimer !== 0.65) {
+          this.omega = Math.max(sub(this.omega, mul(0.45, dt)), Math.min(this.omega, OMEGA50));
+          if (this.attack === ATK.DRIFT && f(this.omega) <= f(OMEGA50)) this._endDrift();
+        }
+      } else if (held.has('A') && this.attack !== ATK.DRIFT) {
+        this.omega = sub(this.omega, mul(10, dt)); this.coast = 0;
+      } else if (held.has('D')) {
+        const drive = add(2.2, mul(Math.max(sub(this.omega, 7), 0), 0.64));
+        this.omega = add(this.omega, mul(add(drive, this.dashSpeed), dt));
+      } else if (!this.coast) this.omega = sub(this.omega, mul(add(0.85, mul(0.34, this.omega)), dt));
       this.omega = clamp(this.omega, 2.2, wMax);
     }
 
-    // --- traction / panic ---
-    p.panic = clamp(this.omega / OMEGA100 - 1, 0, 1);
-    p.stability = Math.min(1, p.stability + Math.min(this.omega * 0.00066667, 0.002));
-    if (p.stability <= 0 && this.attack !== ATK.DASH && this.mode !== 'tutorial') { this._failSpinout(); return; }
+    // Side rolls and the first two recoil steps retain their entire
+    // radial impulse. Redline pressure overrides both, even in the air.
+    const redline = f(this.omega) >= f(OMEGA100);
+    if (redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(0.61))) {
+      const base = !redline && (p.h || p.vy) ? 0 : outward(this.omega);
+      const min = sub(base, 3), W = held.has('W'), S = held.has('S');
+      const target = Math.min(W === S ? base : W ? min : add(base, 3), 3.2);
+      p.vr = add(p.vr, mul(sub(target, p.vr), 0.19));
+      if (min > 0) p.vr = Math.max(p.vr, min);
+    }
+    p.r = add(p.r, mul(p.vr, dt));
+    if (p.r <= f(0.60)) { p.r = 0.60; p.vr = 0; }
+    if (tut && p.r >= f(3.90)) { p.r = 3.90; p.vr = 0; }
 
-    // --- radial motion ---
-    if (p.r > SAUCER_R && !tut) { this._failEject(); return; }
-    const out = outward(this.omega);
-    let base;
-    if (this.omega >= OMEGA100) base = out;
-    else if (p.h > 0 && (p.pose === POSE.SIDE || this.bonkCd > 0.61)) base = p.vr;
-    else base = p.h > 0 ? 0 : out;
-    let tgt = base;
-    const W = held.has('W'), S = held.has('S');
-    if (W && !S) tgt = base - 3; else if (S && !W) tgt = base + 3;
-    tgt = Math.min(tgt, 3.2);
-    p.vr += (tgt - p.vr) * 0.19;
-    if (base - 3 > 0) p.vr = Math.max(p.vr, base - 3);
-    p.r += p.vr * dt;
-    if (p.r < 0.60) { p.r = 0.60; p.vr = 0; }
-    if (tut) p.r = Math.min(p.r, 3.90);
-    if (p.r > SAUCER_R && !tut) { this._failEject(); return; }
+    const err = shortArc(sub(HOME, p.a));
+    p.offTimer = Math.abs(err) > f(0.30) ? Math.min(1, add(p.offTimer, dt)) : 0;
+    let rate = mul(err, add(2.2, mul(18, p.offTimer)));
+    if (!p.h && !p.vy) {
+      const sprint = held.has('D') || this.attack === ATK.DASH || this.attack === ATK.ROLL;
+      const slip = sprint ? add(-0.36, mul(-0.035, this.omega)) : add(0.24, mul(0.10, this.omega));
+      rate = add(slip * 0.5, 2 * rate);
+    }
+    rate = sub(sub(rate, this.dashSpeed), mul(2.4, this.rollTimer));
+    const downhill = 2 * Math.cos(f(p.a)) * Math.sin(f(TILT));
+    p.angleStep = mul(sub(rate, downhill), dt);
+    p.a = orbit(p.a, p.angleStep);
+    if (!tut && f(p.r) > f(SAUCER_R)) { this._failEject(); return; }
 
-    // --- angular motion (keeps the runner near the front of the dish) ---
-    const err = wrapPi(HOME - p.a);
-    p.offTimer = Math.abs(err) > 0.30 ? Math.min(1, p.offTimer + dt) : 0;
-    const c = err * (2.2 + 18 * p.offTimer);
-    let rate;
-    if (p.h <= 0) {
-      const s = (held.has('D') || this.attack === ATK.DASH || this.attack === ATK.ROLL) ? (-0.36 - 0.035 * this.omega) : (0.24 + 0.10 * this.omega);
-      rate = 0.5 * s + 2 * c;
-    } else rate = c;
-    rate -= this.dashSpeed + 2.4 * this.rollTimer + 2 * Math.cos(p.a) * Math.sin(TILT);
-    p.a = wrap2Pi(p.a + rate * dt);
-    // Use the actual point of contact, even if landing also starts a roll.
+    // Apply this tick's drive to the dish before projecting the actors.
+    this._spin(dt);
+    this._running(held);
+    if (!p.h && !p.vy) {
+      const fraction = div(this.omega, OMEGA_MAX);
+      if (held.has('D') && (!held.has('A') || p.pose !== POSE.RUN)) {
+        p.strideRate = add(4, mul(11, fraction));
+        if (p.pose === POSE.RUN && !tut) {
+          const points = 4 * sq(fraction), whole = Math.trunc(points);
+          this.score += points - whole === 0.5 ? whole + (whole & 1) : Math.round(points);
+        }
+      } else p.strideRate = mul(12, fraction);
+    }
+    this._stride(dt);
     if (axelLanded) {
       this._shockwave();
-      this.shake = Math.max(this.shake, 0.32);
+      this.shake = 0.32;
+      this.emit('bump'); this.emit('squeak');
     }
+    this._trails(dt);
+  }
 
-    // --- stride / steps / run score ---
-    if (p.h <= 0) {
-      if (held.has('D') && !held.has('A')) {
-        p.strideRate = 4 + 11 * (this.omega / OMEGA_MAX);
-        if (p.pose === POSE.RUN && !tut) this.score += Math.round(4 * (this.omega / OMEGA_MAX) ** 2);
-      } else p.strideRate = 12 * (this.omega / OMEGA_MAX);
-    }
-    const prev = p.stride;
-    p.stride += p.strideRate * TAU * dt;
-    if (p.pose === POSE.RUN && Math.floor(prev / Math.PI) !== Math.floor(p.stride / Math.PI)) {
+  _running(held) {
+    if (this.p.h || this.p.vy) return;
+    this.p.running = held.has('D') || this.attack === ATK.DRIFT || this.attack === ATK.ROLL ||
+      this.attack === ATK.CHARGE || this.dashSpeed > .50 || f(this.omega) > f(5.8);
+  }
+
+  _stride(dt) {
+    const p = this.p, prev = p.stride;
+    const next = add(prev, mul(mul(p.strideRate, TAU), dt));
+    p.stride = next >= f(TAU) ? sub(next, TAU) : next;
+    this._pose(dt);
+    if (p.pose === POSE.RUN && (next >= f(TAU) || (prev < f(Math.PI) && next >= f(Math.PI)))) {
       this.emit('step');
-      this._dustPuff();
+      this._emitAt(this.playerPos(), 0x01e7bd82, 2);
+      if (p.panic) this._emitAt(this.playerPos(), 0x0278e8ff, 1);
     }
-    if (p.stride > TAU * 64) p.stride -= TAU * 64;
-    p.running = held.has('D') || this.attack !== ATK.NONE;
-    if (this.attack === ATK.ROLL) this._rollDust(dt);
+  }
 
-    // --- orientation (track_pose) ---
-    p.yaw = Math.PI - p.a + this.driftDir * 0.5235988 + (p.pose === POSE.CHARGE ? p.spinYaw : 0) + (p.pose === POSE.AXEL ? p.airYaw : 0);
-    p.pitch = Math.cos(p.a) * this.tilt + 0.16 * this.omega / OMEGA_MAX + p.airPitch;
-    p.roll = -Math.sin(p.a) * this.tilt - Math.atan(CUP_SLOPE * p.r) + p.airRoll;
-    if (p.pose === POSE.ROLL) p.pitch += (ROLL_SECS - this.rollTimer + dt) * ROLY_SPIN;
-    if (p.pose === POSE.AXEL || p.pose === POSE.CHARGE) { p.pitch = 0; p.roll = 0; }
-    p.squash = p.pose === POSE.RUN ? 1 - (this.omega / OMEGA_MAX) * Math.cos(2 * p.stride) * 0.048 : 1;
-
-    // --- dash ghosts (strictly behind along the arc) ---
-    if (this.attack === ATK.DASH && this.tick % 3 === 0) {
-      this.ghosts.unshift({ a: p.a + 0.18, r: p.r, h: p.h, yaw: p.yaw, life: 0.25 });
-      if (this.ghosts.length > 4) this.ghosts.pop();
+  _pose(dt) {
+    const p = this.p, speed = div(this.omega, OMEGA_MAX);
+    p.squash = p.pose === POSE.RUN ? sub(1, mul(mul(speed, cos(2 * p.stride)), 0.048)) : 1;
+    // Airborne spins continue from the launch pose, including charged yaw.
+    if (p.pose === POSE.AXEL || p.pose === POSE.CHARGE) {
+      p.yaw = p.pose === POSE.AXEL ? add(p.yaw, mul(28, dt)) : add(sub(Math.PI, p.a), p.spinYaw);
+      p.pitch = p.roll = 0;
+      return;
     }
-    // drift flame point behind the runner
-    if (this.driftHot) this.driftPoint = [p.a + 0.66 / p.r, p.r];
+    p.yaw = add(sub(Math.PI, p.a), mul(this.driftDir, 0.5235988));
+    p.roll = p.pose === POSE.SIDE ? add(p.roll, mul(p.sideSpin, dt)) :
+      sub(-mul(sin(p.a), this.tilt), Math.atan(f(CUP_SLOPE) * f(p.r)));
+    if (p.pose === POSE.FRONT || p.pose === POSE.BACK) {
+      p.pitch = add(p.pitch, mul(p.pose === POSE.FRONT ? 16 : -15, dt));
+    } else {
+      p.pitch = add(mul(cos(p.a), this.tilt), mul(0.16, speed));
+      if (p.pose === POSE.ROLL) p.pitch = add(p.pitch, mul(add(sub(ROLL_SECS, this.rollTimer), dt), ROLY_SPIN));
+    }
+  }
+
+  _trails(dt) {
+    const p = this.p;
+    if (this.attack === ATK.DASH || this.dashSpeed > 0.35) this.ghostTicks = 8;
+    else if (this.ghostTicks) this.ghostTicks--;
+    this.ghosts.length = 0;
+    if (this.ghostTicks) {
+      const gap = Math.min(0.165, add(0.105, mul(this.dashSpeed, 0.010)));
+      let a = p.a;
+      for (const opacity of [0.68, 0.50, 0.34, 0.20]) {
+        a = add(a, gap);
+        const alpha = mul(opacity, this.ghostTicks / 8);
+        this.ghosts.push({ a, r: p.r, h: p.h, pos: worldPoint(a, p.r, this.tilt, p.h),
+          yaw: p.yaw, pitch: p.pitch, roll: p.roll, pose: p.pose, alpha, life: alpha * 0.25 / 0.62 });
+      }
+    }
     if (this.attack === ATK.CHARGE) {
-      const paw = trackPoint(p.a - 0.36 * Math.cos(p.spinYaw) / p.r,
-        Math.min(SAUCER_R, p.r - 0.36 * Math.sin(p.spinYaw)), this.tilt);
-      this.burst(paw[0], paw[1] + 0.045, paw[2], 2, [[255, 246, 168], [188, 246, 255]], 1.7, 0.36);
+      const paw = worldPoint(sub(p.a, div(mul(0.36, cos(p.spinYaw)), p.r)),
+        Math.min(SAUCER_R, sub(p.r, mul(0.36, sin(p.spinYaw)))), this.tilt);
+      this._emitAt(paw, this.tick & 1 ? 0x03bcf6ff : 0x03fff6a8, 2);
+    } else if (!p.h && !p.vy) this._rollDust(dt);
+    if (this.driftHot) {
+      this.driftPoint = [add(p.a, div(0.66, p.r)), p.r];
+      if (!(this.tick & 2)) this._emitAt(worldPoint(...this.driftPoint, this.tilt), this.tick & 1 ? 0x03ff9a19 : 0x03ff420e, 1);
     }
   }
 
@@ -489,52 +712,58 @@ export class Sim {
     return (k0.d ^ k2.d) === 2 && (k1.d ^ k3.d) === 2 && adj && k3.t - k0.t <= 45 && this.inputTick - k3.t <= 24;
   }
 
-  _pump(edge) {
+  _pump(edge, dt) {
     const a = edge.has('A'), w = edge.has('W');
-    if (this.omega < OMEGA50) { this.pumpCount = 0; return; }
-    if (this.attack !== ATK.DRIFT && this.inputTick - this.pumpTick > 29) this.pumpCount = 0;
-    if (a === w) return;                         // none, or an A+W chord
+    if (this.driftTimer) {
+      this.driftTimer = countdown(this.driftTimer, dt);
+      if (!this.driftTimer) this._endDrift();
+    } else if (this.inputTick - this.pumpTick > 29) this._endDrift();
+    if (a === w) return;
     const k = a ? 'A' : 'W';
-    if (this.pumpKey && k !== this.pumpKey && (this.attack === ATK.DRIFT || this.inputTick - this.pumpTick <= 29)) this.pumpCount++;
-    else this.pumpCount = 1;
-    this.pumpKey = k; this.pumpTick = this.inputTick;
-    if (this.attack === ATK.DRIFT) { if (this.pumpCount >= 2) { this.driftTimer = 0.65; this.driftDir = a ? 1 : -1; } return; }
-    if (this.pumpCount >= 3) {
-      this.attack = ATK.DRIFT; this.p.pose = POSE.DRIFT; this.driftHot = true; this.driftTimer = 0.65;
-      this.driftDir = a ? 1 : -1; this.queuedAttack = ATK.DRIFT;
+    if (this.pumpKey === k) {
+      if (this.driftTimer) return;
+      this.pumpCount = 0;
     }
+    this.pumpKey = k; this.pumpTick = this.inputTick;
+    if (++this.pumpCount < 3) return;
+    if (this.pumpCount === 3) {
+      this.queuedAttack = this.attack = ATK.DRIFT;
+      this.p.pose = POSE.DRIFT; this.driftHot = true;
+    }
+    this.driftTimer = 0.65; this.driftDir = a ? 1 : -1;
   }
   _endDrift() {
-    this.attack = ATK.NONE; this.driftHot = false; this.driftDir = 0; this.driftTimer = 0; this.pumpCount = 0;
-    if (this.p.pose === POSE.DRIFT) this.p.pose = POSE.RUN;
+    this.pumpKey = null; this.pumpCount = 0; this.pumpTick = -99;
+    this.driftHot = false; this.driftDir = 0; this.driftTimer = 0;
+    if (this.attack !== ATK.DRIFT) return;
+    this.attack = ATK.NONE; this.p.pose = POSE.RUN;
+    if (this.queuedAttack === ATK.DRIFT) this.queuedAttack = ATK.NONE;
   }
 
-  _launch(pose, held, edge) {
+  _launch(pose, dir, dt) {
     const p = this.p;
     if (this.attack === ATK.DRIFT) this._endDrift();
     // Like physics.asm actions, every launch consumes the ground attack.
     this.attack = ATK.NONE; this.dashSpeed = 0; this.lastDTick = -99; this.chargeT = 0; p.spinYaw = 0;
     this.rollTimer = this.landWindow = this.prelandD = 0;
     this.pumpCount = 0;
-    p.pose = pose; p.vy = JUMP_V[pose]; p.h = p.vy / 60; p.airPitch = 0; p.airRoll = 0; p.airYaw = 0;
-    if (pose === POSE.SIDE) {
-      const dir = edge.has('W') || held.has('W') ? -1 : edge.has('S') || held.has('S') ? 1 : this.wsDir || -1;
-      p.vr = 1.65 * dir; p.sideSpin = 20 * dir; this.wsTap = 0;
+    p.pose = pose; p.vy = JUMP_V[pose]; p.h = mul(p.vy, dt);
+    if (pose === POSE.SIDE) { p.vr = 1.65 * dir; p.sideSpin = 20 * dir; }
+    // The jump poses and trick IDs share their ABI values.
+    if (this.mode !== 'tutorial') this._award(pose);
+    if (pose === POSE.AXEL) {
+      this.cut('axel', 0.46);
+      if (!this.boss) this.emit('sting');
+      this._emitAt(worldPoint(p.a, p.r, this.tilt), 0x04fff261, 24);
     }
-    const id = { [POSE.JUMP]: TRICK.JUMP, [POSE.FRONT]: TRICK.FRONT, [POSE.BACK]: TRICK.BACK, [POSE.AXEL]: TRICK.AXEL, [POSE.SIDE]: TRICK.SIDE }[pose];
-    if (this.mode !== 'tutorial') this._award(id);
-    if (pose === POSE.AXEL) this.cut('axel', 0.46);
     this.emit('squeak', { soft: true });
   }
 
   _land() {
     const p = this.p;
-    p.h = 0; p.vy = 0; p.airPitch = 0; p.airRoll = 0; p.airYaw = 0;
-    p.pose = POSE.RUN;
+    p.h = 0; p.vy = 0; p.pose = POSE.RUN;
     this.landWindow = LAND_SECS;
-    this.emit('step');
     if (this.prelandD > 0) this._startRoll();
-    else this._dustPuff(3);
   }
 
   _shockwave() {
@@ -557,7 +786,7 @@ export class Sim {
   _award(id) {
     if (!id) return;
     if (!this.hist.length) this.comboTimer = COMBO_TIME;
-    else if (!this.hist.includes(id)) { this.combo = Math.min(3, this.combo + 1); this.comboPop = 1; this.comboTimer = COMBO_TIME; }
+    else if (!this.hist.includes(id)) this._comboUp();
     this.hist.push(id); if (this.hist.length > 3) this.hist.shift();
     // Native scoring applies the new variety multiplier to this action.
     this.trickPts = TRICK_PTS[id] * (id === TRICK.CHARGE ? 1 : this.combo);
@@ -568,74 +797,187 @@ export class Sim {
   get trickText() { return TRICK_TEXT[this.trick].replace(/\+\d+$/, '+' + this.trickPts); }
 
   playerPos() {
-    const p = this.p, P = trackPoint(p.a, p.r, this.tilt);
-    P[1] += p.h; return P;
+    const p = this.p;
+    if (this.fail?.over) return [0, 0, f(-5.30)];
+    return this.fail ? this.fail.pos.slice() : worldPoint(p.a, p.r, this.tilt, p.h);
   }
-  surfaceY() { return trackPoint(this.p.a, this.p.r, this.tilt)[1]; }
+  surfaceY() {
+    if (this.fail?.over) return 0;
+    return this.fail ? surfaceBelow(this.fail.pos, this.tilt) : worldPoint(this.p.a, this.p.r, this.tilt)[1];
+  }
 
   // ---------------- failure / ragdoll ----------------
+  _bindFailure(stuck) {
+    const p = this.p, origin = worldPoint(p.a, p.r, this.tilt, stuck ? 0 : p.h);
+    this._endRun();
+    Object.assign(p, { running: false, roll: 0, stability: 0, strideRate: 0, pitch: 1.28, squash: .71 });
+    const c = cos(p.a), s = sin(p.a), tilt = f(TILT) + this.wobble;
+    const ct = f(Math.cos(tilt)), st = f(Math.sin(tilt));
+    const nodes = REST.map(([out, forward, up, inv, , clearance]) => {
+      const z = sub(mul(out, s), mul(forward, c));
+      const pos = [
+        add(origin[0], add(mul(out, c), mul(forward, s))),
+        add(origin[1], add(.135, add(mul(z, st), mul(up, ct)))),
+        add(origin[2], sub(mul(z, ct), mul(up, st))),
+      ];
+      contact(pos, clearance, this.tilt);
+      return { pos, prev: pos.slice(), vel: [0, 0, 0], inv, clearance };
+    });
+    const root = nodes[0], speed = mul(this.omega, p.r);
+    root.vel = [-mul(s, speed), mul(mul(c, speed), st), mul(mul(c, speed), ct)];
+    this.fail = { kind: stuck ? 'spinout' : 'eject', t: 0, nodes, pos: root.pos, vel: root.vel,
+      rot: [p.pitch, p.yaw, p.roll], spin: [0, 0, 0], a: p.a, r: p.r, phase: sub(p.a, this.saucerAngle),
+      stick: stuck ? 1.8 : 0, landed: false, over: false };
+    p.h = Math.max(0, sub(root.pos[1], this.surfaceY()));
+  }
+
+  _failureShake() {
+    const pulse = this.fail.kind === 'spinout' ? f(.11) : mul(.072, Math.max(0, sub(1, this.fail.t)));
+    this.shake = Math.max(this.shake, pulse);
+  }
   _failSpinout() {
-    const P = this.playerPos();
-    this.fail = { kind: 'spinout', t: 0, pos: P, vel: [0, 0, 0], rot: [0, this.p.yaw, 0], spin: [0, 18, 0], a: this.p.a, r: this.p.r };
     this.omega = Math.max(this.omega, 4.55);
+    this._bindFailure(true);
     this.setCaption('TOO FAST!! SPINOUT!!', 1.8);
     this.slow(0.30, 0.15);
     this.emit('spinout');
+    if (this.omega >= mul(OMEGA_MAX, 1.32)) this._release(false);
+    this._failureShake();
   }
   _failEject(reason = 'mars') {
-    const p = this.p, P = this.playerPos();
-    const out = [Math.cos(p.a), 0, Math.sin(p.a)], side = [-Math.sin(p.a), 0, Math.cos(p.a)];
-    const vel = [out[0] * 8.5 + side[0] * 3.2, 8.2, out[2] * 8.5 + side[2] * 3.2];
-    this.fail = { kind: 'eject', t: 0, pos: P, vel, rot: [p.pitch, p.yaw, p.roll], spin: [9, 4, 6], settled: 0 };
-    this.attack = ATK.NONE; this.driftHot = false;
-    if (reason === 'ko') { this.setCaption('KO!! HAMSTER PILEUP!!', 2.5); this.slow(0.28, 0.19); }
-    else { this.setCaption('ON HIS WAY TO MARS!!', 4.5); this.slow(0.32, 0.19); }
-    this.emit('squeak'); this.emit('eject');
+    if (reason !== 'ko') {
+      this.p.yaw = sub(Math.PI, this.p.a);
+      this.emit('spinout');
+    }
+    this._bindFailure(false);
+    this._release(true, reason);
+    this._failureShake();
   }
+
+  // Rim exits and KOs kick outward from the actual takeoff height. Only
+  // a slip first sticks to the dish and then launches along its tangent.
+  _release(outwardKick, reason = 'mars') {
+    const F = this.fail, s = sin(this.p.a), c = cos(this.p.a);
+    const speed = Math.max(8.5, mul(this.omega, F.r)), z = mul(c, speed);
+    const tilt = f(TILT) + this.wobble;
+    const impulse = outwardKick ?
+      [sub(mul(8.5, c), mul(3.2, s)), 8.2, add(mul(8.5, s), mul(3.2, c))] :
+      [-mul(s, speed), Math.max(4.75, add(mul(z, Math.sin(tilt)), 4.75)), mul(z, Math.cos(tilt))];
+    F.kind = 'eject'; F.t = F.stick = 0; F.nodes[0].inv = .42;
+    F.spin[2] = .147 * 60;
+    for (const { pos, prev, vel } of F.nodes) {
+      vel[0] = add(impulse[0], mul(sub(pos[1], F.pos[1]), 6.2));
+      vel[1] = sub(impulse[1], mul(sub(pos[0], F.pos[0]), 6.2));
+      vel[2] = impulse[2];
+      for (let k = 0; k < 3; k++) prev[k] = sub(pos[k], mul(vel[k], 1 / 60));
+    }
+    this.setCaption(reason === 'ko' ? 'KO!! HAMSTER PILEUP!!' : 'ON HIS WAY TO MARS!!', 4.5);
+    this.slow(reason === 'ko' ? 0.28 : 0.32, 0.19);
+    this.emit('eject');
+  }
+
+  _floorContacts() {
+    const F = this.fail, root = F.nodes[0];
+    let lowest = 0;
+    for (const node of F.nodes) lowest = Math.min(lowest, node.pos[1]);
+    if (lowest >= 0) return;
+    if (!F.landed) {
+      F.landed = true; F.spin[2] = 0;
+      this.flash = 1; this.captionT = .42;
+      this.emit('splat');
+    }
+    // A hard landing transmits the first paw's impulse to all eight
+    // nodes. Softer residual contacts rebound and settle individually.
+    const dy = sub(F.pos[1], root.prev[1]), hard = dy <= f(-.038);
+    for (const { pos, prev } of F.nodes) {
+      if (!hard && pos[1] >= 0) continue;
+      const impact = hard ? dy : sub(pos[1], prev[1]);
+      pos[1] = hard ? sub(pos[1], lowest) : 0;
+      if (!hard && prev[1] < 0) continue;
+      for (const k of [0, 2]) prev[k] = add(pos[k], mul(sub(prev[k], pos[k]), .55));
+      prev[1] = impact < f(-.012) ? add(pos[1], mul(impact, .32)) : 0;
+    }
+  }
+
   _stepFail(dt) {
-    const f = this.fail;
-    f.t += dt;
-    if (f.kind === 'spinout') {
-      f.a = wrap2Pi(f.a + this.omega * dt);
-      f.pos = trackPoint(f.a, f.r, this.tilt);
-      f.rot[1] += f.spin[1] * dt;
-      if (f.t >= 1.8) {
-        this.p.a = f.a; this.p.r = f.r; this.p.h = 0; this._failEject();
-        this.fail.vel = [this.fail.vel[0] * 0.8, 7.5, this.fail.vel[2] * 0.8];
+    const F = this.fail, { pos, nodes } = F, prev = nodes[0].prev, stuck = F.kind === 'spinout', p = this.p;
+    if (!stuck) this.omega = mul(this.omega, .987);
+    this._spin(dt);
+    const radius2 = () => add(sq(pos[0]), sq(pos[2]));
+    if (stuck) {
+      F.a = p.a = orbit(this.saucerAngle, F.phase);
+      p.yaw = sub(Math.PI, p.a); p.roll = this.saucerAngle;
+      const anchor = worldPoint(p.a, F.r, this.tilt, .135);
+      const offset = anchor.map((val, k) => add(sub(val, pos[k]), mul(sub(prev[k], pos[k]), .77)));
+      offset[1] = sub(offset[1], .002725);
+      const w2 = sq(mul(this.omega, dt)), vertical = mul(w2, Math.tan(f(TILT) + this.wobble));
+      for (let k = 0; k < 3; k++) { prev[k] = pos[k]; pos[k] = anchor[k]; }
+      for (let i = 1; i < nodes.length; i++) {
+        const { pos: P, prev: Q } = nodes[i];
+        for (let k = 0; k < 3; k++) {
+          const inertia = mul(sub(P[k], Q[k]), .77);
+          const push = k === 1 ? mul(P[2], vertical) : mul(P[k], w2);
+          Q[k] = P[k]; P[k] = add(P[k], add(add(inertia, offset[k]), push));
+        }
       }
-      return;
+    } else {
+      // Uniform drag past the rim keeps the joints from stretching.
+      let drag = 1;
+      if (radius2() >= sq(SAUCER_R)) {
+        const d = Math.sqrt(add(sq(sub(pos[0], prev[0])), sq(sub(pos[2], prev[2]))));
+        drag = div(1, add(1, mul(.71, d)));
+      }
+      for (const { pos: P, prev: Q } of nodes) {
+        for (let k = 0; k < 3; k++) {
+          const d = sub(P[k], Q[k]);
+          Q[k] = P[k]; P[k] = add(P[k], k === 1 ? sub(mul(d, .99), .002725) : mul(d, drag));
+        }
+      }
+      if (!F.landed) p.roll = add(p.roll, .147);
     }
-    this.omega = Math.max(2.2, this.omega - (0.85 + 0.34 * this.omega) * dt);
-    f.vel[1] -= 9.81 * dt;
-    for (let k = 0; k < 3; k++) { f.pos[k] += f.vel[k] * dt; f.rot[k] += f.spin[k] * dt; }
-    if (f.pos[1] <= 0.12 && f.vel[1] < 0) {
-      if (!f.landed) { f.landed = true; this.emit('splat'); this.shake = 0.4; }
-      f.pos[1] = 0.12; f.vel[1] = -f.vel[1] * 0.32;
-      f.vel[0] *= 0.6; f.vel[2] *= 0.6; f.spin = f.spin.map(s => s * 0.5);
-      if (Math.abs(f.vel[1]) < 0.5) f.vel[1] = 0;
+    for (let pass = 0; pass < 4; pass++) {
+      constrain(nodes);
+      if (stuck || radius2() <= sq(add(SAUCER_R, .35))) {
+        for (let i = stuck ? 1 : 0; i < nodes.length; i++) contact(nodes[i].pos, nodes[i].clearance, this.tilt);
+      }
+      if (!stuck) this._floorContacts();
     }
-    const sp = Math.hypot(...f.vel);
-    if ((f.t >= 1.75 && f.pos[1] <= 0.26 && sp <= 0.28) || f.t > 4.5) f.over = true;
-    if (f.pos[1] <= 0.13) { f.vel[0] *= 0.9; f.vel[2] *= 0.9; f.spin = f.spin.map(s => s * 0.9); }
+    for (const n of nodes) for (let k = 0; k < 3; k++) n.vel[k] = mul(sub(n.pos[k], n.prev[k]), 60);
+    if (stuck) {
+      if (!(this.tick & 3)) {
+        this._emitAt(nodes[1].pos, 0x04fff25a, 2);
+        this._emitAt(pos, 0x01dba76b, 4);
+      }
+      F.stick = countdown(F.stick, dt);
+      if (!F.stick || this.omega >= mul(OMEGA_MAX, 1.32)) this._release(false);
+    } else if (F.t >= 1.75 && pos[1] <= f(.26) && nodes.every(n => n.vel.every(v => Math.abs(v) <= f(.28)))) {
+      F.over = true;
+    }
+    F.rot[1] = p.yaw; F.rot[2] = p.roll;
+    // The game-over camera uses the final seat, leaving all eight settled
+    // nodes intact for replay and inspection.
+    if (F.over) Object.assign(p, { yaw: f(Math.PI), pitch: 0, roll: 0, h: 0, pose: POSE.TITLE, squash: 1 });
+    else p.h = Math.max(0, sub(pos[1], this.surfaceY()));
   }
 
   // ---------------- seeds ----------------
   _seedClear(a, r) {
-    return gap2(a, r, this.p.a, this.p.r) > 0.36 &&
-      this.seeds.every(s => gap2(a, r, s.a, s.r) > 0.2025);
+    return gap2(a, r, this.p.a, this.p.r) >= f(0.36) &&
+      this.seeds.every(s => gap2(a, r, s.a, s.r) >= f(0.2025));
   }
   _seedsFill(now) {
     if (this.seeds.length > 12) return;
-    if (!now && this.survive < this.seedDue && this.seeds.filter(s => s.state === 1).length >= 3) return;
+    if (!now && f(this.survive) < this.seedDue && this.seeds.filter(s => s.state === 1).length >= 3) return;
     const r = [1.45, 2.40, 3.35][this.seedLane];
-    // Shift the four seeds together. A blocked arc retries on the next tick.
-    for (let tries = 0; tries < 8; tries++) {
-      const start = this.p.a - 0.92 - 0.17 * tries;
-      const arc = [0, 1, 2, 3].map(i => wrap2Pi(start - i * 0.55));
-      if (!arc.every(a => this._seedClear(a, r))) continue;
-      for (const a of arc) this.seeds.push({ state: 1, a, r, h: 0.18, vy: 0 });
+    // Test unwrapped candidates and commit the four slots atomically.
+    let start = sub(this.p.a, 0.92);
+    for (let tries = 0; tries < 8; tries++, start = sub(start, 0.17)) {
+      const arc = [];
+      for (let a = start; arc.length < 4 && this._seedClear(a, r); a = sub(a, 0.55)) arc.push(a);
+      if (arc.length !== 4) continue;
+      for (const a of arc) insertSlot(this.seeds, { state: 1, a: orbit(a, 0), r, h: 0.18, vy: 0 });
       this.seedLane = (this.seedLane + 1) % 3;
-      this.seedDue = this.survive + 4.5;
+      this.seedDue = add(this.survive, 4.5);
       break;
     }
   }
@@ -645,38 +987,42 @@ export class Sim {
       const landed = this.seeds.findLastIndex(s => s.state === 1);
       this.seeds.splice(Math.max(0, landed), 1);
     }
-    let r = clamp(p.r, 0.95, 3.75), a = p.a - 0.66 / r;
+    let r = clamp(p.r, 0.95, 3.75), a = sub(p.a, div(0.66, r));
     // On the outer ring each obstacle blocks at most one of 18 sites.
-    for (let i = 0; i < 36; i++, a -= TAU / 18) {
+    for (let i = 0; i < 36; i++, a = sub(a, 0.34906585)) {
       if (i === 18) { r = 3.75; a = p.a; }
       if (this._seedClear(a, r)) break;
     }
-    this.seeds.push({ state: 2, a: wrap2Pi(a), r, h: p.h + 0.18, vy: 2.85, lost: fromRun });
+    insertSlot(this.seeds, { state: 2, a: orbit(a, 0), r, h: add(p.h, 0.18), vy: 2.85, lost: fromRun });
   }
   _seedsStep(dt) {
     const p = this.p;
     let picked = false;
     for (const s of this.seeds) {
-      s.a = wrap2Pi(s.a + this.omega * dt);
+      const angle = add(s.a, mul(this.omega, dt));
       if (s.state === 2) {
-        s.vy -= 9.81 * dt; s.h += s.vy * dt;
-        if (s.h <= 0.18 && s.vy < 0) { s.h = 0.18; s.vy = 0; s.state = 1; }
+        s.vy = sub(s.vy, 0.1635); s.h = add(s.h, mul(s.vy, dt));
+        if (s.h <= f(0.18)) { s.vy = 0; s.state = 1; }
       }
-      if (s.state === 1) s.h = 0.18 + 0.048 * Math.sin(5.5 * this.survive + s.a);
-      if (!picked && s.vy <= 0 && this._trackGap(s.a, s.r, this.omega, dt) + (p.h + 0.18 - s.h) ** 2 <= 0.28) {
+      if (s.state === 1) s.h = f(f(0.18) + f(0.048) * Math.sin(5.5 * f(this.survive) + angle));
+      s.a = orbit(angle, 0);
+      if (!picked && s.vy <= 0 && add(this._trackGap(s.a, s.r, this.omega, dt), sq(sub(add(p.h, 0.18), s.h))) <= f(0.28)) {
         s.state = 0; picked = true;
         this.runSeeds++; this.score += 50 * this.combo;
         this.emit('seed');
+        this._emitAt(rivalPosition(s, this.tilt), 0x04ffdf4a, 8);
       }
     }
     this.seeds = this.seeds.filter(s => s.state !== 0);
   }
 
   _laps(dt) {
-    this.lapAccum += this.omega * dt;
-    while (this.lapAccum >= TAU) {
-      this.lapAccum -= TAU; this.laps++; this.score += 50;
-      if (!this.caption) this.setCaption('LAP COMPLETE!!', 0.9);
+    this.lapAccum = add(this.lapAccum, mul(this.omega, dt));
+    if (this.lapAccum >= f(TAU)) {
+      do {
+        this.lapAccum = sub(this.lapAccum, TAU); this.laps++; this.score += 50;
+      } while (this.lapAccum >= f(TAU));
+      this.setCaption('LAP COMPLETE!!', 0.9);
       this._dropSeed(false);
     }
   }
@@ -684,86 +1030,160 @@ export class Sim {
   // ---------------- rivals ----------------
   _spawnRival(v) {
     bindEnemy(v, v.ai);
-    const bits = rivalEntry(this.tick, v.i, this.rivalSeed);
-    const spec = ENEMIES[v.ai], spread = (bits & 255) * 0.8 / 255;
+    const bits = trackRandom(this.tick, Math.imul(v.i, 0x85ebca6b), this.rivalSeed);
+    const spec = ENEMIES[v.ai];
     Object.assign(v, {
-      state: 1, t: 0, r: ENTRY_RADIUS, h: 1.45, vy: -0.1 / ENTRY_TIME, speed: 0, stride: 0, gap: 0, flight: null,
-      a: (spec.speed < 0 ? 1.45 : 1.15) + spread,
-      lane: MIN_TRACK + ((bits >>> 8) & 255) * 0.010,
-      spin: 0, meleeT: 0, hand: 1, invuln: 0, lastWave: null,
-      fireCd: spec.fire ? spec.fire + 1.8 : spec.melee || 0, shotsLeft: 0, shotCd: 0,
+      state: 1, t: 0, r: ENTRY_RADIUS, h: 1.45, vy: div(sub(add(1.35, 1.45), 2 * f(1.45)), ENTRY_TIME),
+      speed: 0, stride: 0, gap: 0, flight: null, tumbleTilt: null,
+      a: add(spec.speed < 0 ? 1.45 : 1.15, mul(bits & 255, 0.8 / 255)),
+      lane: add(MIN_TRACK, mul((bits >>> 8) & 255, 0.010)),
+      spin: 0, meleeT: 0, hand: 0, invuln: 0, lastWave: null,
+      fireCd: spec.fire ? add(spec.fire, 1.1) : spec.melee || 0, shotsLeft: 0, shotCd: 0,
     });
     this.emit('rivalHop');
   }
 
+  // rivals.asm running reads the previous attack state before advancing its
+  // clocks. The pattern clock is shared survival time, independent of stamina.
   _runRival(v, dt) {
-    const spec = ENEMIES[v.ai];
-    v.speed = spec.speed;
-    if (v.ai === 6) {
-      v.r = clamp(v.lane + 0.24 * Math.sin(2.60 * v.t), MIN_TRACK, RIVAL_RIM);
-      v.spin = wrap2Pi(v.spin + 14 * dt);
+    const spec = ENEMIES[v.ai], t = add(this.survive, mul(v.i, 1.618034));
+    if (!spec.train && !(v.lane >= f(MIN_TRACK))) v.lane = v.r;
+    let speed = 1;
+    switch (v.ai) {
+      case 0: case 14: // road runner and armored truck use the same sway
+        speed = add(1, mul(0.08, sin(mul(t, 1.3))));
+        break;
+      case 1:
+        if (v.fireCd <= f(0.55) || v.shotsLeft) speed = 0.18;
+        break;
+      case 2:
+        speed = throttle(t, 2.6, 0.6, 1.05);
+        break;
+      case 3:
+        v.r = add(v.lane, mul(0.16, sin(mul(t, 3.4))));
+        if (v.meleeT) speed = 1.85;
+        break;
+      case 4:
+        if (v.meleeT || v.fireCd <= f(0.30)) speed = 0.12;
+        break;
+      case 5:
+        v.h = mul(0.28, Math.abs(sin(mul(t, 3.5))));
+        speed = add(1, sub(0.28, v.h));
+        break;
+      case 6:
+        v.spin = orbit(v.spin, 14 / 60);
+        speed = throttle(t, 2.2, 0.55, 0.85);
+        break;
+      case 7: {
+        const phase = mul(t, 0.8) % 1;
+        v.r = add(v.lane, mul(0.48, 2 * Math.abs(sub(2 * phase, 1)) - 1));
+        break;
+      }
+      case 8:
+        v.r = add(v.r, mul(0.01, sub(1.2, v.r)));
+        speed = add(0.55, mul(0.45, Math.abs(sin(mul(t, 2.2)))));
+        break;
+      case 9: {
+        const phase = mul(t, 2.5);
+        v.h = mul(0.52, Math.abs(sin(phase)));
+        v.spin = 2 * sub(phase, mul(Math.trunc(div(phase, Math.PI)), Math.PI));
+        break;
+      }
+      case 10:
+        v.r = add(v.lane, mul(0.30, sin(mul(t, 2.6))));
+        speed = add(1, mul(0.16, sin(mul(t, 1.3))));
+        break;
+      case 11:
+        v.r = add(v.r, mul(0.01, sub(3.4, v.r)));
+        speed = throttle(t, 3, 0.7, 0.55);
+        break;
+      case 12:
+        v.r = add(v.r, clamp(sub(this.p.r, v.r), -0.0092, 0.0092));
+        break;
+      case 13:
+        if (Math.abs(shortArc(sub(this.p.a, v.a))) <= f(1.10)) speed = 0.42;
+        break;
+      case 15:
+        if (v.fireCd <= f(0.85)) speed = 0;
+        break;
+      case 16: break; // fixed-speed convoy
     }
-    const stride = 0.28 + 0.39 * Math.abs(v.speed);
-    v.stride = wrap2Pi(v.stride + (spec.noScore ? stride * 0.5 : stride));
-    v.invuln = countdown(v.invuln, dt);
-    v.meleeT = countdown(v.meleeT, dt);
+    if ([3, 7, 8, 10, 11, 12].includes(v.ai)) v.r = clamp(v.r, MIN_TRACK, RIVAL_RIM);
+    v.speed = mul(spec.speed, speed);
+    const stride = add(0.28, mul(0.39, Math.abs(v.speed)));
+    v.stride = orbit(v.stride, spec.noScore ? stride * 0.5 : stride);
+    v.meleeT = Math.max(0, sub(v.meleeT, dt));
     const period = spec.fire || spec.melee;
     if (period && !this.fail) {
-      // Carry fractional ticks between shots, e.g. an SMG round every 8.4 ticks.
-      v.fireCd -= dt;
+      // Retain sub-tick remainders for both the attack and the burst.
+      v.fireCd = sub(v.fireCd, dt);
       if (v.fireCd <= 1e-5) {
-        v.fireCd += period;
+        v.fireCd = add(v.fireCd, period);
         if (spec.melee) {
-          v.meleeT = v.ai === 3 ? 0.20 : 0.32;
-          v.hand ^= 1;
+          v.meleeT = spec.duration;
+          if (v.ai === 3) v.hand ^= 1; // sign bit of RE_AUX selects the right glove
         } else {
           v.shotsLeft = spec.burst || 1;
           v.shotCd = 0;
         }
-      } else if (v.shotsLeft) v.shotCd -= dt;
+      } else if (v.shotsLeft) v.shotCd = sub(v.shotCd, dt);
       if (v.shotsLeft && v.shotCd <= 1e-5) {
-        this._fireEnemy(v);
         v.shotsLeft--;
-        v.shotCd += spec.interval || 0;
+        v.shotCd = add(v.shotCd, spec.interval || 0);
+        this._fireEnemy(v);
       }
     }
-    v.a = wrap2Pi(v.a + v.speed * dt);
+    v.a = orbit(v.a, mul(v.speed, dt));
   }
 
   _fireEnemy(v) {
     if (this.enemyProjs.length >= 16) return;
-    const cannon = ENEMIES[v.ai].cannon, p = this.p;
-    // Lock the current lane and shortest arc at release. Do not home in on
-    // later player motion. The cannon's initial velocity accounts for Euler gravity.
-    const da = wrapPi(p.a - v.a), dr = p.r - v.r;
-    const flight = cannon ? 1.20 : Math.max(0.60, Math.hypot(da * (v.r + p.r) / 2, dr) / 4.2);
-    this.enemyProjs.push({
-      kind: cannon ? 'cannon' : 'bullet', a: v.a, r: v.r, av: da / flight, vr: dr / flight,
-      h: cannon ? 0.34 : 0.20, vy: cannon ? 4.905 * (flight + 1 / 60) - 0.14 / flight : 0,
-      ttl: flight + 0.35,
+    const { cannon, muzzle } = ENEMIES[v.ai], p = this.p;
+    // Aim at release, before the shooter moves. The turret's remaining
+    // burst count is 2, 1, 0 here, sweeping outside -> centre -> inside.
+    const target = v.ai === 1 ? clamp(add(p.r, mul(v.shotsLeft - 1, 0.42)), MIN_TRACK, RIVAL_RIM) : p.r;
+    const da = shortArc(sub(p.a, v.a)), dr = sub(target, v.r);
+    const arc = mul(da, add(v.r, target) * 0.5);
+    const flight = cannon ? 1.20 : Math.max(0.60, div(Math.sqrt(add(sq(arc), sq(dr))), 4.2));
+    const vy = cannon ? sub(mul(4.905, add(flight, 1 / 60)), div(0.42, flight)) : div(sub(0.22, muzzle), flight);
+    insertSlot(this.enemyProjs, {
+      type: v.ai, kind: cannon ? 'cannon' : 'bullet', a: v.a, r: v.r,
+      av: div(da, flight), vr: div(dr, flight), h: muzzle, vy, ttl: add(flight, 0.35),
     });
   }
 
   _enemyProjectiles(dt) {
     const p = this.p, wave = this.shock;
     let keep = 0;
-    for (const q of this.enemyProjs) {
+    for (let i = 0; i < this.enemyProjs.length; i++) {
+      const q = this.enemyProjs[i];
       const cannon = q.kind === 'cannon';
-      q.ttl -= dt; q.r += q.vr * dt;
-      if (q.ttl <= 1e-5 || q.r <= 0 || q.r > SAUCER_R) continue;
-      q.a = wrap2Pi(q.a + q.av * dt);
-      if (cannon) { q.vy -= 9.81 * dt; q.h += q.vy * dt; }
-      if (this.fail) {
-        if (q.h > 0) this.enemyProjs[keep++] = q;
+      q.ttl = sub(q.ttl, dt);
+      if (q.ttl <= 1e-5) continue;
+      q.r = add(q.r, mul(q.vr, dt));
+      if (q.r <= 0 || q.r > f(SAUCER_R)) continue;
+      q.a = orbit(q.a, mul(q.av, dt));
+      if (cannon) q.vy = sub(q.vy, 0.1635);
+      q.h = add(q.h, mul(q.vy, dt));
+      if (!cannon) q.h = Math.max(0.12, q.h);
+      const P = worldPoint(q.a, q.r, this.tilt, Math.max(0, q.h));
+      if (this.fail && q.h > 0) {
+        this.enemyProjs[keep++] = q;
         continue;
       }
-      const P = trackPoint(q.a, q.r, this.tilt);
-      P[1] += Math.max(0, q.h);
-      const shattered = q.h <= 0 || (wave && Math.hypot(P[0] - wave.x, P[2] - wave.z) <= wave.r);
-      const d2 = this._trackGap(q.a, q.r, q.av, dt) + (q.h - p.h - 0.20) ** 2;
-      if (shattered || d2 <= (cannon ? 0.1024 : 0.0676)) {
-        if (shattered || this.attack === ATK.CHARGE) this.burst(...P, 7, [[255, 190, 66]], 1.7, 0.28);
-        else if (!this.bonkCd && !this.fail) this._bonk();
+      const shattered = q.h <= 0 || (wave && add(sq(sub(P[0], wave.x)), sq(sub(P[2], wave.z))) <= sq(wave.r));
+      const d2 = add(this._trackGap(q.a, q.r, q.av, dt), sq(sub(sub(q.h, p.h), 0.20)));
+      if (shattered || d2 <= f(cannon ? 0.1024 : 0.0676)) {
+        if (shattered || this.attack === ATK.CHARGE) this._emitAt(P, 0x03ffbe42, 7);
+        else if (!this.bonkCd && !this.fail) {
+          this._bonk(null, P);
+          if (this.fail) {
+            // A fatal contact exits rivals_step before advancing any later slots.
+            this.enemyProjs.copyWithin(keep, i + 1);
+            this.enemyProjs.length -= i + 1 - keep;
+            return;
+          }
+        }
         continue;
       }
       this.enemyProjs[keep++] = q;
@@ -771,61 +1191,82 @@ export class Sim {
     this.enemyProjs.length = keep;
   }
 
-  _rivals(dt) {
-    const diff = Math.min(this.survive / 45, 1);
+  _rivals(dt, omegaMax = OMEGA_MAX) {
+    if (this.mode === 'tutorial') return;
+    const diff = Math.min(div(this.survive, ROUND_SECONDS), 1);
+    const fraction = Math.min(div(Math.abs(this.omega), Math.max(omegaMax, 1)), 1);
+    const drain = mul(dt, add(0.65, mul(1.85, fraction)));
     for (const v of this.rivals) {
       if (v.state === 0) {
         if (this.fail) continue;
-        if (v.next === null) v.next = this.survive + 4.6 - 2.3 * diff;
-        if (this.survive < v.next) continue;
-        const unlocked = this.stage === 0 && this.survive < 25 ? 2 :
-          this.stage >= 1 && this.stage <= 3 && this.survive < 15 ? 3 : this.roster.length;
+        if (v.next === null) {
+          v.next = sub(add(this.survive, 3), mul(1.4, diff));
+          continue;
+        }
+        if (f(this.survive) < f(v.next)) continue;
+        const unlocked = this.stage === 0 && this.survive < 16 ? 2 :
+          this.stage >= 1 && this.stage <= 3 && this.survive < 10 ? 3 : this.roster.length;
         // Wrap only on demand so a newly unlocked entry can be next.
         if (this.rosterCursor >= unlocked) this.rosterCursor = 0;
         v.ai = this.roster[this.rosterCursor++];
         this._spawnRival(v);
       } else if (v.state === 3) {
-        v.t -= dt;
-        if (v.t <= 0.00001) {
+        v.t = countdown(v.t, dt);
+        if (!v.t) {
+          // retire emits at the last R_WORLD, before this frame's reprojection.
+          this._emitAt(rivalPosition(v, v.tumbleTilt ?? this.tilt), 0x04fff6df, 9);
           v.state = 0; v.t = v.h = v.vy = 0; v.next = null;
           continue;
         }
-        v.speed *= 0.955; v.spin += 0.31;
+        v.speed = mul(v.speed, 0.955); v.spin = add(v.spin, 0.31);
         if (v.flight) this._rivalFlight(v, dt);
         else {
-          v.r = Math.min(RIVAL_RIM, v.r + 0.018);
-          v.vy -= 9.81 * dt; v.h = Math.max(0, v.h + v.vy * dt);
-          v.a = wrap2Pi(v.a + v.speed * dt);
+          v.r = Math.min(RIVAL_RIM, add(v.r, 0.018));
+          v.vy = sub(v.vy, 0.1635); v.h = Math.max(0, add(v.h, mul(v.vy, dt)));
+          v.a = orbit(v.a, mul(v.speed, dt));
+          v.tumbleTilt = this.tilt;
         }
         continue;
-      } else if (v.state === 1) v.t = Math.min(ENTRY_TIME, v.t + dt);
-      else v.t = Math.fround(v.t + Math.fround(dt));
+      } else {
+        v.invuln = countdown(v.invuln, dt);
+        if (v.state === 1) v.t = add(v.t, dt);
+        else v.t = add(v.t, drain);
+      }
 
       if (v.state === 1) {
-        const u = clamp(v.t / ENTRY_TIME, 0, 1);
-        v.r = ENTRY_RADIUS + (v.lane - ENTRY_RADIUS) * u;
-        v.h = (1.45 + 1.35 * u) * (1 - u);
-        v.vy = (-0.1 - 2.7 * u) / ENTRY_TIME;
-        if (u < 1) continue;
-        v.state = 2; v.t = 0; v.vy = 0; v.r = v.lane;
-      } else if (v.t >= (this.stage === 7 ? 5 : 9.8)) {
-        // XMAS cycles through all 17 within 45 s even with no KOs.
-        this._knock(v, 2.9, 2.8);
-        continue;
-      } else this._runRival(v, dt);
+        if (v.t < sub(ENTRY_TIME, 1e-5)) {
+          const u = div(v.t, ENTRY_TIME), arc = add(1.45, mul(1.35, u));
+          v.r = add(ENTRY_RADIUS, mul(sub(v.lane, ENTRY_RADIUS), u));
+          v.h = mul(arc, sub(1, u));
+          v.vy = div(sub(add(1.35, 1.45), 2 * arc), ENTRY_TIME);
+          continue;
+        }
+        v.state = 2; v.t = v.h = v.vy = v.gap = 0; v.r = v.lane;
+      } else {
+        const spec = ENEMIES[v.ai], budget = mul(spec.stamina, this.stage === 7 ? 0.30 : 1);
+        v.sweat = v.t >= mul(budget, 0.90) && v.t < budget;
+        v.flags = spec.flags | (v.sweat ? RFLAG.SWEAT : 0);
+        if (v.t >= budget) {
+          this._knock(v, 2.9, 2.8);
+          continue;
+        }
+        this._runRival(v, dt);
+      }
 
       if (this.fail || v.invuln) continue;
       const cars = rivalCars(v);
-      if (this.shock && this.shock !== v.lastWave) {
+      if (!this.shock) v.lastWave = null;
+      if (this.shock && !v.lastWave) {
         for (const car of cars) {
           const P = rivalPosition(car, this.tilt);
-          const dx = P[0] - this.shock.x, dz = P[2] - this.shock.z, d = Math.hypot(dx, dz);
-          if (d > this.shock.r) continue;
+          const dx = sub(P[0], this.shock.x), dz = sub(P[2], this.shock.z);
+          const d2 = add(sq(dx), sq(dz));
+          if (d2 > sq(this.shock.r)) continue;
           v.lastWave = this.shock;
           if (this._detachCar(v)) break;
           this._knock(v, 0, 5.25);
-          const centered = d * d < 0.00001;
-          v.flight = { P, vx: centered ? 8.5 : 8.5 * dx / d, vz: centered ? 0 : 8.5 * dz / d };
+          const scale = d2 <= 0.00001 ? 0 : div(8.5, Math.sqrt(d2));
+          v.flight = { P, vx: scale ? mul(dx, scale) : 8.5, vz: scale ? mul(dz, scale) : 0 };
           this._rivalFlight(v, dt);
           this._smashFeedback(v);
           break;
@@ -841,26 +1282,29 @@ export class Sim {
   // shadow and floor test, including flight across the edge of the dish.
   _rivalFlight(v, dt) {
     const f = v.flight, P = f.P;
-    f.vx *= 0.955; f.vz *= 0.955; v.vy -= 9.81 * dt;
-    P[0] += f.vx * dt; P[2] += f.vz * dt;
-    const y = trackSurface(P[0], P[2], this.tilt, f);
-    P[1] = Math.max(y, P[1] + v.vy * dt);
-    v.h = P[1] - y;
+    f.vx = mul(f.vx, 0.955); f.vz = mul(f.vz, 0.955); v.vy = sub(v.vy, 0.1635);
+    P[0] = add(P[0], mul(f.vx, dt)); P[2] = add(P[2], mul(f.vz, dt));
+    const y = surfaceBelow(P, this.tilt, f);
+    P[1] = Math.max(y, add(P[1], mul(v.vy, dt)));
+    v.h = sub(P[1], y);
   }
 
   // Closest point of the relative sweep during this tick, as in track_gap.
   _trackGap(a, radius, speed, dt) {
     const p = this.p;
-    let da = wrapPi(a - p.a), r = p.r;
+    let da = sub(a, p.a), r = p.r;
     if (p.prevR) {
-      const va = speed * dt - wrapPi(p.a - p.prevA), dr = r - p.prevR;
-      const den = r * radius * va * va + dr * dr;
-      if (den >= 0.00001) {
-        const f = clamp((r * radius * va * da + (r - radius) * dr) / den, 0, 1);
-        da -= f * va; r -= f * dr;
+      da = shortArc(da);
+      const step = p.angleStep ?? shortArc(sub(p.a, p.prevA));
+      const va = sub(mul(speed, dt), step), dr = sub(r, p.prevR);
+      const arc = mul(mul(r, radius), va);
+      const dot = add(mul(arc, da), mul(sub(r, radius), dr)), den = add(mul(arc, va), sq(dr));
+      if (dot > 0 && den >= f(0.00001)) {
+        const fraction = Math.min(div(dot, den), 1);
+        da = sub(da, mul(fraction, va)); r = sub(r, mul(fraction, dr));
       }
     }
-    return gap2(da, radius, 0, r);
+    return gap2(da, r, 0, radius);
   }
 
   _attacking() { return this.attack !== ATK.NONE; }
@@ -869,43 +1313,50 @@ export class Sim {
     const p = this.p, spec = ENEMIES[v.ai];
     if (!this._attacking() && this.bonkCd > 0) { v.gap = -1; return; }
     const trail = this.attack === ATK.DRIFT && this.driftHot && this.driftPoint
-      ? trackPoint(...this.driftPoint, this.tilt) : null;
+      ? worldPoint(...this.driftPoint, this.tilt) : null;
     let d2 = Infinity;
     for (const car of cars) {
       if (trail) {
         const P = rivalPosition(car, this.tilt);
-        if ((P[0] - trail[0]) ** 2 + (P[1] - trail[1]) ** 2 + (P[2] - trail[2]) ** 2 <= 0.2116) {
+        const d = add(sq(sub(P[0], trail[0])), sq(sub(P[1], trail[1])));
+        if (add(d, sq(sub(P[2], trail[2]))) <= f(0.2116)) {
           this._smash(v); return;
         }
       }
       d2 = Math.min(d2, this._trackGap(car.a, v.r, v.speed, dt));
     }
     // The extended hit volume follows the glove/blade on the forward tangent.
-    if (v.meleeT > 0) d2 = Math.min(d2, this._trackGap(v.a - spec.reach / v.r, v.r, v.speed, dt));
-    d2 += (v.h - p.h) ** 2;
-    const c = 0.202 * (1 + v.scale), band = (c + 0.23) ** 2;
-    if (d2 <= c * c) {
+    if (v.meleeT > 0) d2 = Math.min(d2, this._trackGap(sub(v.a, div(spec.reach, v.r)), v.r, v.speed, dt));
+    d2 = add(d2, sq(sub(v.h, p.h)));
+    const c = mul(0.202, add(1, v.scale)), band = sq(add(c, 0.23));
+    if (d2 <= sq(c)) {
       if (this._attacking()) this._smash(v); else this._bonk(v);
       return;
     }
     if (this._attacking()) v.gap = -1;
-    if (v.gap < 0 && d2 <= band + 0.10) return;
+    if (v.gap < 0 && d2 <= add(band, 0.10)) return;
     if (v.gap > 0 && v.gap <= band && d2 > v.gap) {
       v.gap = -1; this.nearMisses++; this.score += 100;
-      this.combo = Math.min(3, this.combo + 1); this.comboPop = 1; this.comboTimer = COMBO_TIME;
+      this._comboUp();
       this.setCaption('CLOSE CALL!! +100', 0.88);
       this.emit('nearmiss');
-      if (this.omega > 0.68 * OMEGA_MAX && this.slowCd <= 0) { this.slow(0.35, 0.16); this.slowCd = 3; }
+      this._emitAt(this.playerPos(), 0x03ffda38, 10);
     } else v.gap = d2;
   }
-  _knock(v, speed, vy) { v.state = 3; v.t = 1.2; v.speed = speed; v.vy = vy; v.spin = 0.31; }
+  _comboUp() {
+    if (this.combo < 3) { this.combo++; this.comboPop = 1; }
+    this.comboTimer = COMBO_TIME;
+  }
+  _knock(v, speed, vy) {
+    v.state = 3; v.t = 1.2; v.speed = speed; v.vy = vy; v.spin = 0.31;
+    v.tumbleTilt = this.tilt;
+  }
   _detachCar(v) {
     if (v.hp <= 1) { v.hp = 0; return false; }
     const tail = rivalCars(v).at(-1);
-    this.burst(...rivalPosition(tail, this.tilt), 16, [[255, 72, 16]], 2, 0.32);
     v.hp--;
     v.invuln = 0.35; v.gap = -1;
-    this._smashFeedback(v);
+    this._smashFeedback(v, rivalPosition(tail, this.tilt));
     return true;
   }
   _smash(v) {
@@ -913,26 +1364,31 @@ export class Sim {
     this._knock(v, 5.6, 5.25);
     this._smashFeedback(v);
   }
-  _smashFeedback(v) {
+  _smashFeedback(v, point = rivalPosition(v, this.tilt)) {
     const spec = ENEMIES[v.ai];
-    if (spec.noScore || spec.train || this.lastKo <= 1) { this.combo = Math.min(3, this.combo + 1); this.comboPop = 1; }
+    if (spec.noScore || spec.train || this.lastKo <= 1) this._comboUp();
     this.comboTimer = COMBO_TIME; this.lastKo = 0;
     this.setCaption('RIVAL SMASHED!!', 0.88);
-    if (!spec.noScore && !(spec.train && v.hp)) this._dropSeed(false, v);
-    this.shake = Math.max(this.shake, 0.3);
-    this.emit('bump'); this.emit('sting');
+    if (!spec.noScore && !v.hp) this._dropSeed(false, v);
+    this._strike(point, 0x0740dfff);
+    this._emitAt(point, spec.train || this.attack === ATK.DRIFT ? 0x03ff4810 : 0x04ffed48, 16);
+    this.emit('bump');
   }
-  _bonk(v) {
+  _bonk(v, point = v ? rivalPosition(rivalCars(v).at(-1), this.tilt) : this.playerPos()) {
     const p = this.p;
     this.bonkCd = 0.65; this.flash = 0.65; this.shake = 0.45; this.hits++; this.combo = 1; this.hist = []; this.comboTimer = 0;
     this.comboPop = 0; this.lastKo = 2;
     this.score = Math.max(0, this.score - 2500);
     this._dropSeed(true);
-    // Match game_tick's recovery gate. The first hit leaves .66, so
-    // hit two is always survivable and a rapid third hit ejects.
-    p.vr = 4.8; p.stability = p.stability <= .64 ? 0 : p.stability - .34;
-    this.omega = Math.max(2.2, this.omega * .70);
+    // game_tick grants a .05 credit above .64, which rivals_step cancels
+    // before applying .34 damage. Keep both single-precision roundings.
+    p.vr = 4.8;
+    p.stability = f(p.stability) <= f(.64) ? 0 : sub(sub(add(p.stability, .05), .05), .34);
+    this.omega = Math.max(2.2, mul(this.omega, .70));
     if (v && !ENEMIES[v.ai].train) this._knock(v, 2.9, 2.8);
+    this._strike(point, p.stability ? 0x06ff6a22 : 0x08ff3479);
+    this._emitAt(this.playerPos(), 0x03ff9146, 12);
+    this._emitAt(this.playerPos(), 0x04ffed48, 8);
     this.emit('bump');
     if (p.stability <= 0) { this._failEject('ko'); return; }
     this.setCaption('BONK! -2500', 0.65);
@@ -940,59 +1396,92 @@ export class Sim {
 
   // ---------------- particles (dust, sparks, confetti) ----------------
   _rollDust(dt) {
+    const speed = add(this.omega, this.dashSpeed);
+    if (speed <= 0) return;
     this.rollDustT = countdown(this.rollDustT, dt);
     if (this.rollDustT) return;
-    this.rollDustT = 0.125 - 0.055 * Math.min(1, this.omega / OMEGA_MAX);
+    this.rollDustT = sub(0.125, mul(0.055, Math.min(1, div(speed, OMEGA_MAX))));
+    const slot = this.fxSlots.indexOf(0);
+    if (slot < 0) return;
+    this.fxSlots[slot] = 1;
     // paw_dust: alternate rear paws, then drift along the local chord.
     const p = this.p, paw = this.rollPaw, origin = this.playerPos();
-    const [x, y, z] = trackPoint(p.a + 0.49 / p.r, p.r + 0.115 * paw, this.tilt);
-    this.dust.push({ paw, x, y: y + 0.09, z, vx: (x - origin[0]) * 5.1, vz: (z - origin[2]) * 5.1,
+    const [x, y, z] = worldPoint(add(p.a, div(0.49, p.r)), add(p.r, 0.115 * paw), this.tilt, .09);
+    this.dust.push({ slot, paw, kind: 5, c: paw < 0 ? [238,221,194] : [245,234,214],
+      x, y, z, vx: mul(sub(x, origin[0]), 5.1), vz: mul(sub(z, origin[2]), 5.1),
       vy: paw < 0 ? 0.68 : 0.88, life: paw < 0 ? 0.34 : 0.37 });
     this.rollPaw = -paw;
   }
 
-  _dustPuff(n = 1) {
-    const p = this.p;
-    for (let i = 0; i < n; i++) this.dust.push({ a: p.a + 0.05 + this.rng.range(-0.04, 0.04), r: p.r + this.rng.range(-0.08, 0.08), life: 0.45, max: 0.45 });
-    if (this.dust.length > 40) this.dust.splice(0, this.dust.length - 40);
+  _strike(point, color, boss = false) {
+    const slot = this.fxSlots.indexOf(0);
+    if (slot < 0) return;
+    this.fxSlots[slot] = 1;
+    const origin = this.playerPos(), kind = color >>> 24;
+    const half = point.map((v, i) => boss ? 0 : sub(v, origin[i]) / 2);
+    const [x, y, z] = kind === 7 ? point : point.map((v, i) => sub(v, half[i]));
+    this.particles.push({ slot, kind, x, y: boss ? y : add(y, 0.46), z, vx: half[0], vy: 0.90, vz: half[2],
+      life: 0.20, max: 0.20, c: [color >>> 16 & 255, color >>> 8 & 255, color & 255] });
+    if (boss) this._emitAt(point, 0x03ffae41, 9);
+  }
+
+  _emitAt([x, y, z], color, count) {
+    const kind = color >>> 24, c = [color >>> 16 & 255, color >>> 8 & 255, color & 255];
+    let bits = trackRandom(this.tick, color, this.rivalSeed);
+    y = add(y, kind & 1 ? 0.045 : 0.29);
+    for (let slot = 0; count && slot < this.fxSlots.length; slot++) {
+      bits = (Math.imul(bits, 1664525) + 1013904223) | 0;
+      if (this.fxSlots[slot]) continue;
+      this.fxSlots[slot] = 1;
+      const life = add(0.29, mul(bits >>> 24, 0.0016));
+      this.particles.push({ slot, x, y, z, kind, c, life, max: life, vx: ((bits & 255) - 128) / 64,
+        vy: add(1.24, mul(bits >>> 8 & 255, 0.009)), vz: ((bits >>> 16 & 255) - 128) / 64 });
+      count--;
+    }
   }
   burst(x, y, z, n, colors, speed = 3, life = 1.2) {
     for (let i = 0; i < n; i++) {
+      const slot = this.fxSlots.indexOf(0);
+      if (slot < 0) break;
+      this.fxSlots[slot] = 1;
       const a = this.rng.f() * TAU, up = this.rng.range(0.5, 1.4);
-      this.particles.push({ x, y, z, vx: Math.cos(a) * speed * this.rng.f(), vy: up * speed, vz: Math.sin(a) * speed * this.rng.f(), life, max: life, c: colors[i % colors.length] });
+      this.particles.push({ slot, x, y, z, vx: Math.cos(a) * speed * this.rng.f(), vy: up * speed, vz: Math.sin(a) * speed * this.rng.f(), life, max: life, c: colors[i % colors.length] });
     }
-    if (this.particles.length > 128) this.particles.splice(0, this.particles.length - 128);
   }
+
   _stepFx(dt) {
-    for (const d of this.dust) {
-      d.life -= dt;
-      if (d.paw) {
-        d.vy -= 2.4 * dt; d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
-      } else d.a = wrap2Pi(d.a + this.omega * dt);
+    for (const pool of [this.dust, this.particles]) {
+      let keep = 0;
+      for (const q of pool) {
+        q.life = sub(q.life, dt);
+        if (q.life > 0) {
+          q.vy = sub(q.vy, q.paw ? 0.04 : 0.1635);
+          q.x = add(q.x, mul(q.vx, dt)); q.y = add(q.y, mul(q.vy, dt)); q.z = add(q.z, mul(q.vz, dt));
+        }
+        if (q.life > 0 && q.y > 0) pool[keep++] = q;
+        else this.fxSlots[q.slot] = 0;
+      }
+      pool.length = keep;
     }
-    this.dust = this.dust.filter(d => d.life > 0);
-    for (const g of this.ghosts) { g.life -= dt; g.a = wrap2Pi(g.a); }
-    this.ghosts = this.ghosts.filter(g => g.life > 0);
-    for (const q of this.particles) { q.vy -= 9.81 * dt * 0.6; q.x += q.vx * dt; q.y += q.vy * dt; q.z += q.vz * dt; q.life -= dt; if (q.y < 0.05) { q.y = 0.05; q.vy *= -0.3; } }
-    this.particles = this.particles.filter(q => q.life > 0);
   }
 
   // ---------------- tutorial (4 steps) ----------------
   _tutorial(inp, dt) {
-    const p = this.p, grounded = p.h <= 0;
-    if (inp.edge.has('W')) this.tutSeenW = true;
-    if (inp.edge.has('S')) this.tutSeenS = true;
+    const grounded = !this.p.h, { held, edge } = inp;
     switch (this.tutStep) {
-      case 0: if (grounded && inp.held.has('D') && !inp.held.has('A')) this.tutProg += 1 / 90; break;
-      case 1: this.tutProg = (this.tutSeenW ? 0.5 : 0) + (this.tutSeenS ? 0.5 : 0); break;
-      case 2: if (grounded && inp.held.has('A')) this.tutProg += dt; break;
-      case 3: if (inp.edge.has('SPACE')) this.tutProg = 1; break;
-      case 4: this.tutDone += dt; break;
+      case 0: if (grounded && held.has('D') && !held.has('A')) this.tutProg = add(this.tutProg, 1 / 90); break;
+      case 1:
+        if (held.has('W') === held.has('S')) return;
+        this.tutSeenW ||= held.has('W'); this.tutSeenS ||= held.has('S');
+        this.tutProg = this.tutSeenW && this.tutSeenS ? 1 : add(this.tutProg, 1 / 90);
+        break;
+      case 2: if (grounded && held.has('A')) this.tutProg = add(this.tutProg, dt); break;
+      case 3: if (grounded && edge.has('SPACE')) this.tutProg = 1; break;
+      case 4: this.tutDone = edge.has('SPACE') ? 2.2 : (Math.round(this.tutDone * 60) + 1) / 60; return;
     }
-    if (this.tutStep < 4 && this.tutProg >= 1 - 1e-9) {
-      this.tutStep++; this.tutProg = 0; this.emit('seed');
-      if (this.tutStep === 1) { this.tutSeenW = this.tutSeenS = false; }
-      if (this.tutStep === 4) this.emit('fanfare');
+    if (this.tutProg >= 1 - 1e-5) {
+      this.tutStep++;
+      this.tutProg = this.tutStep === 4 ? 1 : 0;
     }
   }
 
@@ -1001,92 +1490,115 @@ export class Sim {
     return { phase: 0, timer: 0, fight: 0, hp: 3, wave: 1, throwCd: 31, laughT: 0, open: false, stun: 0, throwT: 0,
       pattern: 0, dodges: 0, yaw: Math.PI, x: 0, y: 2.56, z: 0, lean: 0, chuckle: 0, cast: 0, bank: 0, orbs: [], result: null, exitT: 0 };
   }
-  bossLaugh() { this.boss.laughT = 36; this.emit('laugh'); }
+  bossLaugh() { this.boss.laughT = 31; this.emit('laugh'); }
+  _bossAct() {
+    const B = this.boss;
+    const beat = B.laughT ? 30 - --B.laughT : 30;
+    B.chuckle = beat < 27 ? [0.35, 0.94, 1, 0.76, 0.51, 0.24, 0.065, 0, 0][beat % 9] : 0;
+    B.lean = add(mul(B.chuckle, 0.128), mul(B.cast, -0.142));
+  }
   _bossStep(dt) {
-    const B = this.boss, p = this.p;
-    B.timer++;
-    if (B.laughT > 0) { B.laughT--; B.chuckle = Math.abs(Math.sin(B.laughT * 0.52)); } else B.chuckle *= 0.85;
-    if (B.phase === 0) {                                   // 168-tick swivel entrance
-      const t = B.timer;
-      B.yaw = Math.PI * (1 - smooth((t - 21) / 79));
+    const B = this.boss;
+    if (B.phase === 0) {
+      const t = ++B.timer;
+      B.yaw = mul(Math.PI, sub(1, ease(div(t - 21, 79))));
       if (t === 98) this.bossLaugh();
-      const e = smooth((t - 132) / 36);
-      B.z = 2.48 * e; B.x = 0;
-      B.y = 2.56 + 0.675 * e + (1 - e) * 0.069 * Math.sin(0.061 * t);
-      if (t >= 168) { B.phase = 1; B.fight = 0; }
+      const e = ease(div(t - 132, 36)), bob = f(f(.069) * Math.sin(f(.061) * t));
+      B.z = mul(2.48, e); B.x = 0;
+      B.y = add(add(2.56, mul(.675, e)), mul(sub(1, e), bob));
+      if (t === 168) { B.phase = 1; B.timer = B.fight = 0; }
+      else this._bossAct();
       return;
     }
-    if (B.result) { B.exitT++; B.y += 0.03; B.yaw += 0.25; B.bank = 0.4 * Math.sin(B.exitT * 0.3); this._bossOrbs(dt); return; }
-    B.fight++;
-    this.survive = B.fight / 60;
-    // waves at 0 / 15 / 30 s
-    const wave = B.fight >= 1800 ? 3 : B.fight >= 900 ? 2 : 1;
-    if (wave !== B.wave) { B.wave = wave; B.phase = 2; this.bossLaugh(); }
-    // hover / perch with a periodic low vulnerable pass
-    const t = B.fight;
-    let X = 1.13 * Math.sin(0.019 * t), Z = 2.48 + 0.22 * Math.sin(0.038 * t), Y = 3.235 + 0.069 * Math.sin(0.061 * t);
+    if (B.result) {
+      if (B.timer < 99) {
+        B.exitT = ++B.timer;
+        B.yaw = add(B.yaw, mul(B.exitT, 0.0035)); B.bank = mul(B.exitT, 0.013);
+        B.x = add(B.x, 0.019); B.y = add(B.y, mul(B.exitT - 14, 0.0026));
+      }
+      this._jog(dt);
+      return;
+    }
+
+    const t = ++B.timer;
+    if (t === ROUND_TICKS / 3 || t === ROUND_TICKS * 2 / 3) {
+      B.wave++; B.phase = 2; this.bossLaugh();
+    }
+    // boss_perch checks the stun before decrementing it. Each 450-tick
+    // phrase has one 91-tick opening, including the two endpoint ticks.
+    const sway = Math.sin(f(0.019) * t);
+    B.x = f(f(1.13) * sway); B.bank = f(f(0.025) * sway);
+    B.z = f(f(2.48) + f(0.22) * Math.sin(f(0.038) * t));
+    B.y = f(f(2.56) + f(0.675) + f(0.069) * Math.sin(f(0.061) * t));
     const u = (t % 450) - 240;
     B.open = false;
     if (u >= 0 && u <= 162) {
-      const d = Math.min(u, 162 - u), e = smooth(d / 36);
-      X *= 1 - e; Y += (2.045 - Y) * e; Z += (0.26 - Z) * e;
-      B.open = d >= 36 && B.stun <= 0;
+      const d = Math.min(u, 162 - u), e = ease(div(d, 36));
+      B.x = mul(B.x, sub(1, e));
+      B.y = add(B.y, mul(sub(2.045, B.y), e)); B.z = add(B.z, mul(sub(0.26, B.z), e));
+      B.open = d >= 36 && !B.stun;
     }
-    B.x = X; B.y = Y; B.z = Z;
-    B.yaw = clamp(0.24 * (X - this.playerPos()[0]), -0.53, 0.53);
-    if (B.stun > 0) { B.stun--; B.bank = 0.21 * Math.sin(0.236 * B.stun); } else B.bank *= 0.9;
-    B.lean = B.open ? 0.25 : 0;
-    // The low pass can open partway through a charge or landing wave.
+    B.yaw = clamp(mul(0.24, sub(B.x, this.playerPos()[0])), -0.53, 0.53);
+    if (B.stun) { B.bank = f(f(0.21) * Math.sin(f(0.236) * B.stun)); B.stun--; }
     this.bossShockCheck();
-    // throws
-    const W = BOSS_WAVES[B.wave];
-    if (B.stun <= 0) {
-      B.throwCd--;
-      B.cast = B.throwCd <= 22 ? 1 - B.throwCd / 22 : Math.max(0, B.cast - 0.07);
-      if (B.throwCd <= 0) { this._bossThrow(W); B.throwCd = W.every; B.throwT = 14; }
-    } else B.cast = Math.max(0, B.cast - 0.07);
-    if (B.throwT > 0) B.throwT--;
+    if (!B.hp) { this._bossEnd(true); return; }
+
+    B.cast = 0;
+    if (!B.stun) {
+      if (B.throwT) B.cast = div(--B.throwT, 14);
+      if (B.throwCd) B.throwCd--;
+      if (!B.throwCd) {
+        B.cast = 1;
+        this._bossThrow(BOSS_WAVES[B.wave]);
+      } else if (B.throwCd <= 22) B.cast = sub(1, div(B.throwCd, 22));
+      B.cast = ease(B.cast);
+    }
+    this._bossAct();
     this._bossOrbs(dt);
-    // timeout / victory
-    if (B.hp <= 0) this._bossEnd(true);
-    else if (B.fight >= 2700) this._bossEnd(false);
+    this._recover();
   }
+
   _bossThrow(W) {
     const B = this.boss, p = this.p;
+    if (B.orbs.length === 8) return;
     const row = BOSS_PATTERN[B.pattern++ % 8];
-    const c = Math.cos(B.yaw), s = Math.sin(B.yaw);
+    const c = cos(B.yaw), s = sin(B.yaw);
     const hx = -0.72, hy = 0.85, hz = -0.82;
-    const from = [B.x + c * hx + s * hz, B.y + hy, B.z - s * hx + c * hz];
+    const from = [add(B.x, add(mul(c, hx), mul(s, hz))), add(B.y, hy), add(B.z, sub(mul(c, hz), mul(s, hx)))];
     // _bossOrbs runs in this same step. The release frame is age zero.
-    B.orbs.push({ active: true, phase: 0, a: wrap2Pi(p.a - row[2]), r: row[0], av: row[1] * W.speed, age: -1, ttl: W.ttl, from, pos: from.slice(), pass: true });
-    if (B.orbs.length > 8) B.orbs.shift();
+    insertSlot(B.orbs, { active: true, phase: 0, a: orbit(p.a, -row[2]), r: row[0], av: mul(row[1], W.speed),
+      age: -1, ttl: W.ttl, from, pos: from.slice(), pass: false });
+    B.throwCd = W.every; B.throwT = 14;
     this.emit('throw');
   }
-  orbTarget(o) { const P = trackPoint(o.a, o.r, this.tilt); P[1] += 0.235; return P; }
+  orbTarget(o) { return worldPoint(o.a, o.r, this.tilt, 0.235); }
   _bossOrbs(dt) {
     const B = this.boss, p = this.p;
     for (const o of B.orbs) {
-      o.age++;
-      if (o.phase === 0) {
-        const t = Math.min(1, o.age / 54), T = this.orbTarget(o);
-        o.pos = [o.from[0] + (T[0] - o.from[0]) * t, o.from[1] + (T[1] - o.from[1]) * t + 4.8 * t * (1 - t), o.from[2] + (T[2] - o.from[2]) * t];
-        if (o.age >= 54) { o.phase = 1; o.pass = true; this.emit('orbLand'); }
+      if (++o.age >= o.ttl) { o.active = false; continue; }
+      if (o.phase) o.a = orbit(o.a, mul(o.av, dt)); // independent of the dish
+      const T = this.orbTarget(o);
+      if (o.age < 54 && !o.phase) {
+        const t = o.u = div(o.age, 54);
+        o.pos = T.map((v, i) => add(o.from[i], mul(sub(v, o.from[i]), t)));
+        o.pos[1] = add(o.pos[1], mul(4.8, mul(t, sub(1, t))));
+        o.h = sub(o.pos[1], surfaceBelow(o.pos, this.tilt));
         continue;
       }
-      o.a = wrap2Pi(o.a + o.av * dt);                  // own polar orbit, NOT the saucer angle
-      o.pos = this.orbTarget(o);
-      if (o.age >= o.ttl) { o.active = false; continue; }
-      if (this.fail || B.result) continue;
-      const g = gap2(o.a, o.r, p.a, p.r);
-      if (g >= 0.36) o.pass = false;
-      if (g <= 0.1764 && !o.pass) {
+      o.pos = T; o.h = 0.235; o.u = 1;
+      if (!o.phase) { o.phase = 1; o.pass = true; this.emit('orbLand'); }
+      const g = this._trackGap(o.a, o.r, o.av, dt);
+      if (g >= f(0.36)) o.pass = false;
+      if (g <= f(0.1764) && !o.pass) {
         o.pass = true;
-        if (p.h >= 0.34) {
-          B.dodges++; this.score += 500; this.setCaption('CLOSE CALL! +500', 0.88); this.emit('nearmiss');
+        if (f(p.h) >= f(0.34)) {
+          B.dodges++; this.nearMisses++; this.score += 500;
+          this.setCaption('CLOSE CALL! +500', 0.72); this.emit('nearmiss');
         } else if (this.bonkCd <= 0) {
           this.score = Math.max(0, this.score - 2000); this.comboTimer = this.comboPop = 0; this.hits++; this.combo = 1; this.hist = [];
           p.vr = 3.10; this.bonkCd = 0.65; this.flash = 0.65; this.shake = 0.42; o.active = false;
           this.setCaption('BONK! -2000', 0.72); this.emit('bump');
+          this._strike(o.pos, 0x06ff6a22, true);
         }
       }
     }
@@ -1101,27 +1613,28 @@ export class Sim {
     }
     const S = this.shock;
     // Match boss_counter: hit only when the expanding ring reaches the chair.
-    if (Math.hypot(S.x - B.x, S.z - B.z) <= S.r + 0.61) {
+    if (add(sq(sub(S.x, B.x)), sq(sub(S.z, B.z))) <= sq(add(S.r, 0.61))) {
       B.hp--; B.stun = 105; B.throwCd = 36; B.open = false; this.score += 3000;
-      this.setCaption('HIT!', 0.9); this.shake = 0.5; this.emit('bossHit');
+      B.throwT = B.laughT = 0;
+      this.setCaption('HIT!', 0.85); this.shake = 0.42; this.emit('bossHit');
+      this._strike([B.x, B.y, B.z], 0x08ffc046, true);
     }
   }
   _bossEnd(win) {
     const B = this.boss;
     // Survival and a KO both clear the fight. Only the KO guarantees rank S.
     B.result = win ? 'win' : 'timeout';
-    B.open = false; B.stun = 0;
-    this.flash = this.shake = 0;
+    B.phase = 3; B.timer = 0; B.open = false; B.stun = B.cast = 0;
     this.score += 9000 + (win ? 35000 : 0);
-    B.orbs.forEach(o => { o.ttl = Math.min(o.ttl, o.age + 1); });
-    this.setCaption('BOSS CLEAR!!', 99);
+    B.orbs.length = 0;
+    this._finish();
     this.emit('fanfare');
   }
 }
 
 export function rankFor(score, hits) {
-  if (score >= 38000 && hits === 0) return 'S';
-  if (score >= 28000 && hits <= 1) return 'A';
-  if (score >= 11000 && hits <= 3) return 'B';
+  if (score >= 26000 && hits === 0) return 'S';
+  if (score >= 19000 && hits <= 1) return 'A';
+  if (score >= 7500 && hits <= 3) return 'B';
   return 'C';
 }

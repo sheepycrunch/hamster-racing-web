@@ -1,7 +1,8 @@
-// THE HAMSTER DUMPSTER web port: state machine (gameplay.asm game_tick), cameras, HUD
-// (hud_font.asm layout) and audio routing. DOM-free: main.js owns the canvas & events.
+// Inspectable JS state machine for component tests. main.js, preview.mjs
+// and the comparison tools use the shared ASM implementation in runtime.js.
 import { W, H, m4, lerp } from './renderer.js';
-import { Sim, CRUISE_RADIUS, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, SKILL_MASK, clamp, smooth, trackPoint, trackSurface, rankFor, Rng, TAU } from './sim.js';
+import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, clamp, smooth, trackPoint, trackSurface, rankFor, Rng, TAU } from './sim.js';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js';
 import { Dialogue, SHOT } from './dialogue.js';
 import { SFX } from './audio.js';
 import { HUD_FONT } from './font.js';
@@ -17,17 +18,20 @@ const HUD_JITTER = [0, 1, 0, -1, 0, 1, 1, 0, -1, 0, -1, -1, 0, 1, 0, -1];
 const HUD_BURST = [-2, 0, 1, -1, 2, 0, -1, 1, 0, -2, 1, 0, 2, -1, 1, -1];
 const CHEVRON = ['**          **  ', '**          **  ', '  **      **  ##', '  **      **  ##', '    **  **  ##  ',
   '    **  **  ##  ', '      **  ##    ', '      **  ##    ', '        ##      ', '        ##      '];
-const SAVE_KEY = 'hamster_dumpster_save_v11';
+const HZ = 60, ROUND_SECONDS = 30, ROUND_TICKS = ROUND_SECONDS * HZ;
+const SHUTTER_TICKS = 33, SWAP_TICK = 17;
+const BOSS_VIEW = { eye: [0, 5.45, -8.10], tgt: [0, 1.95, 0], fov: 1.05, shake: 0 };
+const SLAM_AT = 372, SHINE_AT = 411, HOLD_AT = 444, PAN_AT = 504, TITLE_AT = 576;
 const SHOP_ROOT = ['TALK', 'CUSTOMIZE', 'UPGRADE', 'EXIT'];
 const UPGRADES = [
-  { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 5, cmd: 'CMD: D + D (DOUBLE TAP)', effect: '5X SPEED BURST + SMASH RIVALS' },
-  { bit: SKILL.ROLL, name: 'FORWARD ROLL', price: 12, cmd: 'CMD: LAND + D (0.15S)', effect: 'CURLED LANDING ROLL + SMASH (+160)' },
-  { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 25, cmd: 'CMD: A + SPACE', effect: 'REVERSE FLIP DODGE (+220)' },
-  { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 40, cmd: 'CMD: W/S TAP + SPACE', effect: 'LATERAL LANE ROLL JUMP (+200)' },
-  { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 65, cmd: 'CMD: DASH + SPACE', effect: 'CHAIN: DASH -> FRONT FLIP (+250)' },
-  { bit: SKILL.DRIFT, name: 'HOT DRIFT', price: 100, cmd: 'CMD: A-W-A / W-A-W PUMP', effect: 'FLAME SLIDE + SMASH RIVALS (+180)' },
-  { bit: SKILL.SPIN_CHARGE, name: 'SPIN CHARGE', short: 'SPIN', price: 160, cmd: 'CMD: WASD CIRCLE', effect: 'GROUND SPARK SPIN ATTACK (+120)' },
-  { bit: SKILL.AXEL, req: SKILL.SPIN_CHARGE, name: 'TRIPLE AXEL', price: 300, cmd: 'CMD: SPIN CHARGE + SPACE', effect: 'CHAIN: SPIN -> SHOCKWAVE (+600)' },
+  { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 60, cmd: 'CMD: D + D (DOUBLE TAP)', effect: '5X SPEED BURST + SMASH RIVALS' },
+  { bit: SKILL.ROLL, name: 'FORWARD ROLL', price: 100, cmd: 'CMD: LAND + D (0.15S)', effect: 'CURLED LANDING ROLL + SMASH (+160)' },
+  { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 160, cmd: 'CMD: A + SPACE', effect: 'REVERSE FLIP DODGE (+220)' },
+  { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 240, cmd: 'CMD: W/S TAP + SPACE', effect: 'LATERAL LANE ROLL JUMP (+200)' },
+  { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 340, cmd: 'CMD: DASH + SPACE', effect: 'CHAIN: DASH -> FRONT FLIP (+250)' },
+  { bit: SKILL.DRIFT, name: 'HOT DRIFT', price: 460, cmd: 'CMD: A-W-A / W-A-W PUMP', effect: 'FLAME SLIDE + SMASH RIVALS (+180)' },
+  { bit: SKILL.SPIN_CHARGE, name: 'SPIN CHARGE', short: 'SPIN', price: 640, cmd: 'CMD: WASD CIRCLE', effect: 'GROUND SPARK SPIN ATTACK (+120)' },
+  { bit: SKILL.AXEL, req: SKILL.SPIN_CHARGE, name: 'TRIPLE AXEL', price: 900, cmd: 'CMD: SPIN CHARGE + SPACE', effect: 'CHAIN: SPIN -> SHOCKWAVE (+600)' },
 ];
 function missingSkill(skill, skills) {
   if (!skill.req || (skills & skill.req)) return null;
@@ -35,6 +39,17 @@ function missingSkill(skill, skills) {
 }
 const STATE = { LEGEND: 'legend', TITLE: 'title', GRAB: 'grab', INTRO: 'intro', PLAY: 'playing', FAIL: 'fail', OVER: 'gameover',
   CLEAR: 'clear', SHOP: 'shop', BOSS: 'boss' };
+
+// audio.asm events, in AEV bit order. Gains are Q12 and variable base rates are Q16.
+const CUES = {
+  step: [SFX.STEP, 2048, 61440], squeak: [SFX.SQUEAK, 1510, 61440], bump: [SFX.BUMP, 2220, 61440],
+  spinout: [SFX.SPINOUT, 2000, 61440], splat: [SFX.SPLAT, 2660, 61440], nearmiss: [SFX.SQUEAK, 1450, 73728],
+  grab: [SFX.HAND_GRAB, 3020], fanfare: [SFX.FANFARE, 2400], title: [SFX.VOICE_TITLE, 3840],
+  fail: [SFX.FAIL_RISER, 2400], seed: [SFX.SEED, 2304], legend1: [SFX.LEGEND1, 3840],
+  legend2: [SFX.LEGEND2, 3840], legend3: [SFX.LEGEND3, 3840], sting: [SFX.STING, 2224],
+  spray: [SFX.SPRAY_PAINT, 3000], riser: [SFX.DRILLY_RISER, 3000], curtain: [SFX.CURTAIN_SWAP, 3000],
+};
+const LAUGH = [[104032, 3520], [87480, 3072], [73562, 3200]];
 
 // ---------------- input: held set + per-tick rising/falling edges ----------------
 export class Input {
@@ -56,96 +71,140 @@ export class Input {
   }
 }
 
-function loadSave() {
-  const def = { coat: 0, costume: 0, coats: 1, costumes: 1, seeds: 0, owned: 0, equip: 0, skills: 0, tutDone: false, best: 0, stage: 0, unlocked: 0 };
-  try {
-    const save = { ...def, ...JSON.parse(globalThis.localStorage?.getItem(SAVE_KEY) || '{}') };
-    save.skills &= SKILL_MASK;
-    for (const key of ['stage', 'unlocked']) {
-      save[key] = Number.isFinite(save[key]) ? Math.max(0, Math.min(STAGES.length - 1, Math.trunc(save[key]))) : 0;
-    }
-    for (const [key, max] of [['coat', 16], ['costume', 18]]) {
-      const id = save[key], mask = save[key+'s'] = (save[key+'s'] & ((2 << max)-1)) | 1;
-      if (!Number.isInteger(id) || id < 0 || id > max || !(mask & (1 << id))) save[key] = 0;
-    }
-    return save;
-  } catch { return def; }
-}
-
 export class Game {
   constructor(pack, raster, audio) {
     this.pack = pack; this.r = raster; this.audio = audio;
     this.input = new Input();
-    this.save = loadSave();
-    this.rng = new Rng(0xC0FFEE);
+    this.save = loadSave(currentStorage());
+    this.rng = new Rng((Math.random() * 0x100000000) | 1);
+    this.audioSeed = 0x51c0ffee;
     this.ticks = 0;
+    this.bestTime = 0; // GS_BEST_TIME is session-local, measured in seconds.
+    this.introVariant = 0;
     this.cam = { eye: [0, 3, -6], tgt: [0, 1, 0], fov: 1.08, shake: 0, snap: true };
     this.dialogue = new Dialogue({
       onTalk: (s, p) => this.audio?.talk(s, p),
       onSqueak: () => {
-        this.audio?.stopTalk();
-        this.emitSfx(SFX.SQUEAK, 1510 / 4096, this.dialogue.idx === 5 ? 73562 / 65536 : 1);
+        this.stopDialogue();
+        const pip = this.dialogue.scene === 'shop_talk' && this.dialogue.idx === 5;
+        this.reply = this.emitSfx(SFX.SQUEAK, 1510 / 4096, pip ? 73562 / 65536 : 1);
       },
-      onRest: () => this.audio?.stopTalk(),
+      onRest: () => this.stopDialogue(),
     });
     this.logoMask = buildLogoMask();
     this.enter(STATE.LEGEND);
   }
 
   stateName() { return this.state; }
-  persist() { try { globalThis.localStorage?.setItem(SAVE_KEY, JSON.stringify(this.save)); } catch { /* private mode */ } }
+  persist() { try { currentStorage()?.setItem(SAVE_KEY, JSON.stringify(this.save)); } catch { /* private mode */ } }
 
   enter(state, opts = {}) {
     this.state = state; this.t = 0; this.st = 0; // seconds / ticks in state
+    this.storyWipe = this.transition = null;
+    this.chase = null;
+    this.motionFrom = null;
+    this.cam.snap = true;
     switch (state) {
-      case STATE.LEGEND: this.leg = { spoken: 0, slammed: false }; break;
-      case STATE.TITLE: this.sim = null; this.mode = 'stage'; this.title = this.title || newTitle(this.rng); this.cam.snap = true; break;
-      case STATE.GRAB: this.emitSfx(SFX.HAND_GRAB, 0.74); break;
-      case STATE.INTRO: {
-        this.mode = opts.mode || 'stage';
+      case STATE.LEGEND:
+        this.leg = { spoken: 0, slammed: false };
+        this.title = newTitle();
+        break;
+      case STATE.TITLE:
+        this.sim = null; this.mode = 'stage'; this.introVariant = 0;
+        this.title ??= newTitle();
+        interruptMeal(this.title);
+        stepTitleLook(this.title, this.rng);
+        break;
+      case STATE.GRAB: this.cue('grab'); break;
+      case STATE.INTRO:
+      case STATE.BOSS: {
+        this.title = null;
+        this.mode = state === STATE.BOSS ? 'boss' : opts.mode || 'stage';
         this.sim = new Sim(this.mode, { stage: this.save.stage, seed: (Math.random() * 1e9) | 0, skills: this.save.skills });
         this.stage = this.mode === 'tutorial' ? TUTORIAL_STAGE : STAGES[this.save.stage];
-        this.cam.snap = true; this.slowAcc = 0;
+        this.slowAcc = 0;
+        if (state === STATE.BOSS) this.cue('sting');
         break;
       }
-      case STATE.BOSS: {
-        this.mode = 'boss';
-        this.sim = new Sim('boss', { seed: (Math.random() * 1e9) | 0, skills: this.save.skills });
-        this.stage = STAGES[this.save.stage];
-        this.cam.snap = true; this.slowAcc = 0;
+      case STATE.SHOP:
+        this.sim = null;
+        this.title ??= newTitle();
+        this.shop = { menu: 'root', cur: 0, item: 0, upgrade: 0, trans: opts.trans ?? 0, exiting: false,
+          tab: 0, angle: .10, revealType: 0, revealTimer: 0, revealPendingId: 0, revealPrevId: 0,
+          revealApplied: false, musicStart: this.ticks, title: this.title };
+        this.dialogue.reset();
+        stepTitleLook(this.title, this.rng);
         break;
-      }
-      case STATE.SHOP: this.shop = { menu: 'root', cur: 0, item: 0, upgrade: 0, trans: opts.trans ?? 0, exiting: false, tab: 0, angle: .10, revealType: 0, revealTimer: 0, revealPendingId: 0, revealPrevId: 0, revealApplied: false }; this.dialogue.reset(); this.cam.snap = true; break;
       case STATE.CLEAR: {
         const s = this.sim;
         const { stage, unlocked } = this.save;
         if (s.mode === 'stage' && stage >= unlocked && stage < STAGES.length - 1) {
           this.save.unlocked = stage + 1; // bankRun persists this alongside seeds and score.
         }
-        s.trickTimer = 0;
-        this.rank = rankFor(s.score, s.hits);
-        const P = s.playerPos();
-        s.burst(P[0], P[1] + 0.4, P[2], 32, [C.GOLD, C.MINT, C.CORAL, C.ICE, C.LILAC], 4.5, 2.2);
-        s.enemyProjs.length = 0;
-        s.rivals.forEach(v => { v.state = 0; v.next = 1e9; });
-        this.bankRun();
-        this.emitSfx(SFX.FANFARE, 0.59);
+        this.beginVictory();
         break;
       }
-      case STATE.OVER: this.bankRun(); this.emitSfx(SFX.FAIL_RISER, 0.59); break;
+      case STATE.OVER: this.bankRun(); this.cue('fail'); break;
     }
   }
 
+  // GS_SEEDS is live. Persist pickups and lost seeds even when the run is interrupted.
+  syncSeeds() {
+    const s = this.sim;
+    if (s.mode !== 'stage') return false;
+    const delta = s.runSeeds - (s.savedSeeds || 0);
+    if (!delta) return false;
+    this.save.seeds = Math.max(0, this.save.seeds + delta) >>> 0;
+    s.savedSeeds = s.runSeeds;
+    return true;
+  }
+
   bankRun() {
-    if (!this.sim || this.sim.banked) return;
-    this.sim.banked = true;
-    if (this.sim.mode === 'stage') this.save.seeds += this.sim.runSeeds;
-    if (this.sim.boss?.result) this.save.seeds += 25;
-    this.save.best = Math.max(this.save.best, this.sim.score);
+    const s = this.sim;
+    if (!s || s.banked) return;
+    s.banked = true;
+    this.syncSeeds();
+    if (s.boss?.result) this.save.seeds = (this.save.seeds + 25) >>> 0;
+    this.bestTime = Math.max(this.bestTime, s.survive);
+    this.save.best = Math.max(this.save.best, s.score); // legacy web high score, separate from the BEST clock
     this.persist();
   }
 
-  emitSfx(slot, gain = 1, rate = 1) { this.audio?.play(slot, { gain, rate }); }
+  beginVictory() {
+    const s = this.sim;
+    this.rank = s.boss?.result === 'win' ? 'S' : rankFor(s.score, s.hits);
+    Object.assign(s.p, { panic: 0, vr: 0, vy: 0, h: 0, pose: POSE.RUN, running: true, spinYaw: 0 });
+    Object.assign(s, { attack: ATK.NONE, coast: 0, dashSpeed: 0, chargeT: 0, rollTimer: 0, driftDir: 0,
+      driftHot: false, trickTimer: 0, flash: 0, shake: 0, slowmo: 1, slowT: 0, cine: null, shock: null });
+    s.ghosts.length = s.enemyProjs.length = 0;
+    s.rivals.forEach(v => { v.state = 0; v.next = Infinity; });
+    if (s.boss) {
+      this.st = this.t = 0;
+      Object.assign(s.boss, { phase: 3, timer: 0, cast: 0, open: false, stun: 0, laughAge: null });
+      s.boss.orbs.length = 0;
+    }
+    if (!s.finished) s._finish();
+    this.victoryPose();
+    this.bankRun();
+  }
+
+  emitSfx(slot, gain = 1, rate = 1) { return this.audio?.play(slot, { gain, rate, minGap: 0 }); }
+
+  stopDialogue() {
+    this.audio?.stopTalk();
+    this.reply?.stop?.();
+    this.reply = null;
+  }
+
+  cue(name) {
+    const [slot, gain, base] = CUES[name];
+    let rate = 1;
+    if (base) {
+      this.audioSeed = (Math.imul(this.audioSeed, 1664525) + 1013904223) >>> 0;
+      rate = (base + (this.audioSeed >>> 19)) / 65536;
+    }
+    return this.emitSfx(slot, gain / 4096, rate);
+  }
 
   startRun() {
     if (!this.save.tutDone) this.enter(STATE.INTRO, { mode: 'tutorial' });
@@ -156,262 +215,368 @@ export class Game {
   tick(dt = 1 / 60) {
     const inp = this.input.frame();
     this.ticks++;
-    this.t += dt; this.st++;
+    this.st++;
+    this.t = dt === 1 / HZ ? this.st / HZ : this.t + dt;
     const e = inp.edge;
-    // Keep the victory camera and music until the shutter covers the screen.
-    if (this.storyWipe) {
-      const wipe = this.storyWipe;
-      if (e.has('ESC')) this.finishStory(wipe.scene);
-      else if (++wipe.tick === 17) {
-        this.storyWipe = null;
-        this.enter(STATE.SHOP, { trans: .0001 + 17 / 33 });
-        this.shop.musicStart = this.ticks;
+    if (this.transition) this.tickWipe(e);
+    else if (e.has('ESC') && ![STATE.LEGEND, STATE.TITLE, STATE.SHOP].includes(this.state)) {
+      this.bankRun();
+      this.enter(STATE.TITLE);
+    } else switch (this.state) {
+      case STATE.LEGEND: this.tickLegend(inp); break;
+      case STATE.TITLE: this.tickTitle(inp); break;
+      case STATE.GRAB:
+        if (this.st === 36) this.cue('squeak');
+        if (this.st >= 81) this.startRun();
+        break;
+      case STATE.INTRO: this.tickIntro(inp); break;
+      case STATE.PLAY: case STATE.FAIL: this.tickPlay(inp); break;
+      case STATE.OVER: this.tickOver(inp); break;
+      case STATE.CLEAR: this.tickClear(inp, dt); break;
+      case STATE.SHOP:
+        this.tickShop(inp);
+        if (this.state === STATE.SHOP && this.st > 0) {
+          const S = this.shop;
+          if (S.menu === 'customize') {
+            S.angle += S.revealType ? (.10 - S.angle) * .25 : .007;
+            if (S.angle >= Math.PI + .1) S.angle -= TAU;
+          }
+          stepTitleLook(this.title, this.rng);
+        }
+        break;
+      case STATE.BOSS: this.tickBoss(inp); break;
+    }
+    if (this.state === STATE.PLAY || this.state === STATE.FAIL) this.trackCamera();
+    this.music();
+  }
+
+  beginWipe(scene = null, exiting = false) {
+    this.transition = { scene, exiting, tick: 0 };
+    if (scene) this.storyWipe = this.transition;
+    if (exiting) this.shop.exiting = true;
+  }
+
+  // Keep the current scene and BGM until the screen is fully black. Both sides lock input.
+  tickWipe(edge) {
+    const wipe = this.transition;
+    if (wipe.scene && edge.has('ESC')) { this.finishStory(wipe.scene); return; }
+    const tick = ++wipe.tick;
+    if (tick === SWAP_TICK) {
+      this.enter(wipe.exiting ? STATE.TITLE : STATE.SHOP);
+      this.transition = wipe;
+      if (wipe.scene) {
         this.shop.menu = 'talk';
         this.dialogue.start(wipe.scene);
       }
-      this.music();
-      return;
+    } else if (this.state === STATE.TITLE || this.state === STATE.SHOP) {
+      stepTitleLook(this.title, this.rng);
     }
-    // global hotkeys
-    if (e.has('ESC') && [STATE.INTRO, STATE.PLAY, STATE.FAIL, STATE.OVER, STATE.CLEAR, STATE.BOSS].includes(this.state)) {
-      this.bankRun(); this.enter(STATE.TITLE); this.music(); return;
+    if (tick >= SHUTTER_TICKS) {
+      this.transition = null;
+      if (wipe.exiting) this.shop.exiting = false;
     }
-    switch (this.state) {
-      case STATE.LEGEND: this.tickLegend(inp); break;
-      case STATE.TITLE: this.tickTitle(inp, dt); break;
-      case STATE.GRAB: if (this.t >= 1.35) this.startRun(); break;
-      case STATE.INTRO: this.tickIntro(inp, dt); break;
-      case STATE.PLAY: case STATE.FAIL: this.tickPlay(inp, dt); break;
-      case STATE.OVER: this.tickOver(inp, dt); break;
-      case STATE.CLEAR: this.tickClear(inp, dt); break;
-      case STATE.SHOP: this.tickShop(inp, dt); break;
-      case STATE.BOSS: this.tickBoss(inp, dt); break;
-    }
-    this.music();
+    if (this.shop) this.shop.trans = this.transition ? tick / SHUTTER_TICKS : 0;
   }
 
   music() {
     const a = this.audio;
     if (!a) return;
-    const s = this.state;
+    const state = this.state, s = this.sim;
     let slot = -1;
-    if (s === STATE.TITLE) slot = SFX.BGM_TITLE;
-    else if (s === STATE.SHOP) slot = this.shop && this.shop.trans > 0 && this.shop.trans < 0.5 && !this.shop.exiting ? SFX.BGM_TITLE : SFX.BGM_SHOP;
-    else if (s === STATE.CLEAR || (s === STATE.BOSS && this.sim?.boss?.result)) slot = SFX.BGM_CLEAR;
-    else if ([STATE.INTRO, STATE.PLAY, STATE.FAIL, STATE.OVER, STATE.BOSS].includes(s)) slot = this.mode === 'tutorial' ? SFX.BGM_TUTORIAL : SFX.BGM_LOOP;
-    a.playBgm(slot);
-    a.setMusicGain(s === STATE.OVER ? 0.17 : (s === STATE.TITLE || s === STATE.SHOP ? 0.82 : 0.95));
-    const stageLike = [STATE.PLAY, STATE.FAIL, STATE.OVER, STATE.CLEAR, STATE.INTRO, STATE.BOSS].includes(s) && this.sim;
-    const slow = stageLike && this.sim.slowmo < 0.95 ? Math.max(this.sim.slowmo, 0.45) : 1;
-    a.setWhirr(stageLike ? this.sim.omega / OMEGA100 : 0, slow);
+    if (state === STATE.TITLE) slot = SFX.BGM_TITLE;
+    else if (state === STATE.SHOP) slot = SFX.BGM_SHOP;
+    else if (state === STATE.CLEAR || (state === STATE.BOSS && s.boss.result)) slot = SFX.BGM_CLEAR;
+    else if (s) slot = this.mode === 'tutorial' ? SFX.BGM_TUTORIAL : SFX.BGM_LOOP;
+    const slow = s && s.slowmo < .95 ? Math.max(s.slowmo, .45) : 1;
+    const rate = slot === SFX.BGM_LOOP ? slow * (s.p.panic > .5 ? 1.28 : 1) : 1;
+    const gain = slot < 0 ? 0 : !s ? 1248 : state === STATE.OVER ? 256 : 1516;
+    a.playBgm(slot, 512 / 22050);
+    a.setMusicGain(gain / 4096);
+    const pitch = roundEven(rate * 65536) / 65536;
+    if (a.setMusicRate) a.setMusicRate(pitch);
+    else {
+      // Older WebAudio mixers expose only the active source.
+      const param = a.bgm?.src?.playbackRate;
+      if (param && (this.musicParam !== param || this.musicPitch !== pitch)) {
+        param.linearRampToValueAtTime(pitch, a.ctx.currentTime + 512 / 22050);
+        this.musicParam = param; this.musicPitch = pitch;
+      }
+    }
+    a.setWhirr(s && state !== STATE.INTRO ? clamp(s.omega / OMEGA100, 0, 2) : 0, slow);
   }
 
   routeSim() {
-    const a = this.audio, s = this.sim;
-    for (const ev of s.events) {
-      const jitter = 1 + this.rng.f() * 0.125;
-      switch (ev.type) {
-        case 'step': a?.play(SFX.STEP, { gain: 0.5, rate: 0.9375 * jitter, minGap: 0.05 }); break;
-        case 'squeak': a?.play(SFX.SQUEAK, { gain: ev.soft ? 0.25 : 0.37, rate: 0.9375 * jitter }); break;
-        case 'nearmiss': a?.play(SFX.SQUEAK, { gain: 0.35, rate: 1.125 * jitter }); break;
-        case 'bump': a?.play(SFX.BUMP, { gain: 0.54, rate: 0.9375 * jitter }); break;
-        case 'spinout': a?.play(SFX.SPINOUT, { gain: 0.49, rate: 0.9375 * jitter }); break;
-        case 'splat': a?.play(SFX.SPLAT, { gain: 0.65, rate: 0.9375 * jitter }); break;
-        case 'seed': a?.play(SFX.SEED, { gain: 0.56 }); break;
-        case 'fanfare': a?.play(SFX.FANFARE, { gain: 0.59 }); break;
-        case 'sting': a?.play(SFX.STING, { gain: 0.54 }); break;
-        case 'shock': a?.play(SFX.STING, { gain: 0.4, rate: 0.8 }); break;
-        case 'bossHit': a?.play(SFX.STING, { gain: 0.6 }); a?.play(SFX.BUMP, { gain: 0.6, rate: 0.8 }); break;
-        case 'orbLand': a?.play(SFX.STEP, { gain: 0.4, rate: 0.6 }); break;
-        case 'rivalHop': a?.play(SFX.SQUEAK, { gain: 0.18, rate: 1.3 }); break;
-        case 'laugh':     // three-syllable laugh: isolated /a/ of legend_line2 at +8, +5, +2 st
-          [104032, 87480, 73562].forEach((q, i) => a?.clip(SFX.LEGEND2, 573, 2953, { rate: q / 65536, gain: 0.86, delay: i * 10 / 60 }));
-          break;
-        case 'throw': a?.clip(SFX.HAND_GRAB, 3258, 9373, { rate: 147123 / 65536, gain: 0.33, glideFrom: 278528 / 65536 }); break;
+    const a = this.audio, s = this.sim, B = s.boss;
+    const events = new Set(s.events.map(ev => ev.type));
+    // Native dispatch is a bitmask. The counter, final hit and defeat share one SPLAT.
+    if (events.has('bossHit') || B?.result) events.add('splat');
+    if (events.has('shock') && (!B || s.attack !== ATK.CHARGE)) { events.add('bump'); events.add('squeak'); }
+    if (events.has('eject')) {
+      events.delete('squeak');
+      if (this.state !== STATE.FAIL && !s.caption?.text.startsWith('KO!!')) events.add('spinout');
+    }
+    if (events.has('squeak') && s.p.pose === POSE.AXEL && !B) events.add('sting');
+    for (const name of ['step', 'squeak', 'bump', 'spinout', 'splat', 'nearmiss', 'seed', 'sting']) {
+      if (!events.has(name)) continue;
+      if (name === 'step' && (B?.result || this.state === STATE.CLEAR)) continue;
+      if (name === 'seed' && s.mode !== 'stage') continue;
+      if (name === 'sting' && (B || s.p.pose !== POSE.AXEL)) continue;
+      this.cue(name);
+    }
+    if (B && !B.result && !s.fail) {
+      // Count boss steps, so a rematch or an early exit cancels the rest of the laugh.
+      if (events.has('laugh') && B.laughAge == null) B.laughAge = 0;
+      if (B.laughAge != null) {
+        const age = B.laughAge++;
+        if (age % 9 === 0) {
+          const [q, gain] = LAUGH[age / 9];
+          a?.clip(SFX.LEGEND2, 573, 2953, { rate: q / 65536, gain: gain / 4096 });
+          if (age === 18) B.laughAge = null;
+        }
       }
     }
+    if (events.has('throw')) a?.clip(SFX.HAND_GRAB, 3258, 9373, { rate: 147123 / 65536, gain: 1344 / 4096, glideFrom: 278528 / 65536 });
   }
 
   // ---------------- legend intro ----------------
   tickLegend(inp) {
-    const k = this.st, L = this.leg;
-    const sp = inp.edge.has('SPACE') || inp.click;
-    if (sp && k < 372) { this.st = 372; this.t = 372 / 60; }
-    else if (sp && k >= 444) { this.enter(STATE.TITLE); return; }
-    const k2 = this.st;
-    [0, 132, 264].forEach((s, i) => {
-      if (k2 >= s && k2 < 372 && !(L.spoken & (1 << i))) { L.spoken |= 1 << i; this.emitSfx(SFX.LEGEND1 + i, 0.94); }
-    });
-    if (k2 >= 372 && !L.slammed) { L.slammed = true; L.spoken = 7; this.emitSfx(SFX.VOICE_TITLE, 0.94); }
-    if (k2 >= 576) this.enter(STATE.TITLE);
+    const L = this.leg;
+    // Poll the previous phase. A Space edge on the last shine tick cannot skip its hold.
+    if (inp.edge.has('SPACE')) {
+      if (this.st <= SLAM_AT) { this.st = SLAM_AT; this.t = this.st / HZ; }
+      else if (this.st > HOLD_AT) { this.enter(STATE.TITLE); return; }
+    }
+    if (this.st < SLAM_AT) {
+      const i = Math.floor(this.st / 132);
+      if (!(L.spoken & (1 << i))) {
+        L.spoken |= 1 << i;
+        L.voice?.stop?.();
+        L.voice = this.cue('legend' + (i + 1));
+      }
+    } else if (!L.slammed) {
+      L.slammed = true;
+      L.voice?.stop?.();
+      this.cue('title');
+    }
+    if (this.st >= TITLE_AT) this.enter(STATE.TITLE);
+    else if (this.st >= PAN_AT) stepTitleLook(this.title, this.rng);
   }
 
   // ---------------- title ----------------
-  tickTitle(inp, dt) {
-    const e = inp.edge, T = this.title;
-    if (e.has('A')) { this.save.stage = (this.save.stage + 7) % 8; this.persist(); T.idle = 0; this.emitSfx(SFX.STEP, 0.5); }
-    if (e.has('D')) { this.save.stage = (this.save.stage + 1) % 8; this.persist(); T.idle = 0; this.emitSfx(SFX.STEP, 0.5); }
-    if (e.has('SPACE') && this.save.stage <= this.save.unlocked) { T.eat = 0; this.enter(STATE.GRAB); return; }
-    if (e.has('C')) { this.enter(STATE.SHOP, { trans: 0.0001 }); return; }
-    if (e.has('T')) { this.enter(STATE.INTRO, { mode: 'tutorial' }); return; }
-    if (inp.any) T.idle = 0;
-    stepTitleLife(T, this.rng, this.save, () => { this.persist(); this.audio?.play(SFX.SQUEAK, { gain: 0.3, rate: 1.1 }); });
+  tickTitle(inp) {
+    const e = inp.edge;
+    if (this.idleMeal(inp)) {
+      const dir = Number(e.has('D')) - Number(e.has('A'));
+      if (dir) {
+        this.save.stage = (this.save.stage + dir + STAGES.length) % STAGES.length;
+        this.persist();
+        this.cue('step');
+      }
+      if (e.has('C')) this.beginWipe();
+      else if (e.has('SPACE') && this.save.stage <= this.save.unlocked) { this.enter(STATE.GRAB); return; }
+    }
+    stepTitleLook(this.title, this.rng);
+  }
+
+  // Only the two idle menus can spend seeds. Held keys and quick taps both interrupt a meal.
+  idleMeal(inp) {
+    const T = this.title;
+    if (inp.any || inp.held.size || inp.edge.size) { interruptMeal(T); return true; }
+    if (T.eat) {
+      if (--T.eat === 0) { T.chew = T.regrip = 0; return false; }
+    } else {
+      T.waitTicks ||= randomTicks(this.rng, 280, 455);
+      if (++T.idle < T.waitTicks || !this.save.seeds) return false;
+      this.save.seeds--;
+      this.persist();
+      T.waitTicks = T.idle = T.dwell = T.turn = T.chewMode = T.chewLeft = 0;
+      T.eat = T.eatTotal = randomTicks(this.rng, 110, 313);
+      this.cue('squeak');
+    }
+    if (stepChew(T, this.rng)) this.cue('step');
+    return false;
   }
 
   // ---------------- stage intro (hand lowers the hamster) ----------------
   tickIntro(inp) {
     const s = this.sim;
-    s._spin(1 / 60);
-    if (this.t >= 3.4 || (inp.edge.has('SPACE') && this.t > 0.2)) {
-      this.state = STATE.PLAY; this.t = 0;
+    if (this.st >= 204 || inp.edge.has('SPACE')) {
+      this.enter(STATE.PLAY);
       s.omega = 2.2;
-      if (this.mode !== 'tutorial') s.cut('whip', 0.45);
-      this.emitSfx(SFX.SQUEAK, 0.37);
-    }
-    if (this.st === Math.round(3.05 * 60)) this.emitSfx(SFX.STEP, 0.6);
+      s.p.strideRate = 4;
+      if (this.mode !== 'tutorial') {
+        s.cut('whip', 0.45);
+        s.cine.param = s.omega / OMEGA_MAX;
+      }
+    } else if (this.mode !== 'tutorial' && this.st === 183) this.cue('squeak');
   }
 
   stepSim(inp) {
-    const s = this.sim;
-    // Slow-mo: accumulate fractional simulation steps (GS_SLOWMO_SCALE)
+    const s = this.sim, boss = s.boss;
+    const live = !s.fail && s.mode !== 'tutorial';
+    // Sim._frame owns the clock, crossing priority, awards, input buffering
+    // and end-of-round freeze on both moving and held frames.
     this.slowAcc += s.slowmo;
-    if (this.slowAcc < 1) {
-      s.bufferInput(inp);
-      return;
+    const advance = this.slowAcc >= 1;
+    const cut = s.cine;
+    if (advance) {
+      this.slowAcc--;
+      if (live) this.motionFrom = s.playerPos();
+      s.step(inp);
+    } else s.bufferInput(inp);
+    if (s.cine && s.cine !== cut) {
+      if (boss) s.cine = null;
+      else s.cine.param = s.omega / OMEGA_MAX;
     }
-    let first = true;
-    while (this.slowAcc >= 1) {
-      this.slowAcc -= 1;
-      s.step(first ? inp : { held: inp.held, edge: new Set(), rel: new Set() });
-      first = false;
-      this.routeSim();
+    if (advance || s.events.length || s.finished) this.routeSim();
+    if (this.syncSeeds()) this.persist();
+    this.bestTime = Math.max(this.bestTime, s.survive);
+  }
+
+  restart() {
+    this.bankRun();
+    if (this.mode === 'boss') this.enter(STATE.BOSS);
+    else {
+      this.introVariant = (this.introVariant + 1) % 3;
+      this.enter(STATE.INTRO);
     }
   }
 
   tickPlay(inp) {
     const s = this.sim;
-    if (inp.edge.has('R') && this.mode !== 'tutorial') { this.bankRun(); this.enter(STATE.INTRO, { mode: this.mode }); return; }
-    this.stepSim(inp);
-    if (s.fail) { this.state = STATE.FAIL; if (s.fail.over) this.enter(STATE.OVER); return; }
-    if (this.mode === 'tutorial') {
-      if (s.tutStep >= 4 && (s.tutDone >= 2.2 || (inp.edge.has('SPACE') && s.tutDone > 0.3))) {
-        this.save.tutDone = true;
-        this.save.stage = Math.min(this.save.stage, this.save.unlocked);
-        this.persist();
-        this.enter(STATE.INTRO, { mode: 'stage' });
-      }
+    if (inp.edge.has('R') && this.mode !== 'tutorial') { this.restart(); return; }
+    const finishingLesson = this.mode === 'tutorial' && s.tutStep >= 4;
+    if (finishingLesson && (s.tutDone >= 131 / HZ - 1e-6 || inp.edge.has('SPACE'))) {
+      this.save.tutDone = true;
+      this.save.stage = Math.min(this.save.stage, this.save.unlocked);
+      this.persist();
+      this.enter(STATE.INTRO);
       return;
     }
-    if (s.survive >= 45) this.enter(STATE.CLEAR);
+    this.stepSim(inp);
+    if (s.fail) this.updateFailure();
+    else if (this.mode === 'stage' && s.survive >= ROUND_SECONDS) this.enter(STATE.CLEAR);
+  }
+
+  updateFailure() {
+    const s = this.sim;
+    if (this.state === STATE.BOSS) {
+      // The first flight frame must ease from the fixed arena view, even headless.
+      this.chase = BOSS_VIEW;
+      this.cam.snap = false;
+    }
+    if (this.state !== STATE.FAIL || this.failureKind !== s.fail.kind) {
+      this.state = STATE.FAIL;
+      this.failureKind = s.fail.kind;
+      this.st = this.t = 0;
+      s.ghosts.length = 0;
+    }
+    if (s.fail.over) this.enter(STATE.OVER);
   }
 
   tickOver(inp) {
     const s = this.sim;
-    s.omega *= 0.96;
-    s._spin(1 / 60); s._stepFx(1 / 60);
-    if (inp.edge.has('R') || (inp.edge.has('SPACE') && this.t >= 0.6)) {
-      if (this.mode === 'boss') this.enter(STATE.BOSS); else this.enter(STATE.INTRO, { mode: this.mode });
-    }
+    s.omega *= .96;
+    if (s.omega <= .005) s.omega = 0;
+    s._spin(1 / HZ); s._stepFx(1 / HZ);
+    if (inp.edge.has('R') || (inp.edge.has('SPACE') && this.st >= 36)) this.restart();
   }
 
   tickClear(inp, dt) {
+    if (inp.edge.has('R')) this.restart();
+    else if (inp.edge.has('SPACE') && this.st >= HZ) this.beginWipe('stage_' + this.save.stage);
+    else this.victoryLap(dt);
+  }
+
+  victoryLap(dt) {
+    this.sim._jog(dt);
+    this.sim._stepFx(dt);
+    this.victoryPose();
+  }
+
+  victoryPose() {
     const s = this.sim, p = s.p;
-    // victory lap: no input, release decay, jog back to the centre lane
-    s.omega = Math.max(2.2, s.omega - (0.85 + 0.34 * s.omega) * dt);
-    s._spin(dt);
-    p.a -= s.omega * 0.26 * dt; p.r += (CRUISE_RADIUS - p.r) * 0.065; p.h = 0; p.pose = POSE.RUN;
-    p.strideRate = 6; p.stride += p.strideRate * TAU * dt * 0.5;
-    p.yaw = Math.PI - p.a; p.pitch = 0; p.roll = -Math.sin(p.a) * s.tilt - Math.atan(CUP_SLOPE * p.r);
-    s._stepFx(dt);
-    if (this.st % 40 === 0 && this.t < 6) { const P = s.playerPos(); s.burst(P[0], P[1] + 0.5, P[2], 24, [C.GOLD, C.MINT, C.CORAL, C.ICE], 4, 1.8); }
-    if (inp.edge.has('R')) this.enter(STATE.INTRO);
-    else if (inp.edge.has('SPACE') && this.st >= 60) this.storyWipe = { scene: 'stage_' + this.save.stage, tick: 0 };
+    p.yaw = Math.PI - p.a;
+    p.pitch = Math.cos(p.a) * s.tilt + .16 * s.omega / OMEGA_MAX;
+    p.roll = -Math.sin(p.a) * s.tilt - Math.atan(CUP_SLOPE * p.r);
+    p.squash = 1 - .048 * (s.omega / OMEGA_MAX) * Math.cos(2 * p.stride);
   }
 
   finishStory(scene) {
-    this.storyWipe = null;
+    this.storyWipe = this.transition = null;
+    this.stopDialogue();
     this.dialogue.reset();
-    if (this.shop) this.shop.menu = 'root';
-    if (scene === 'boss_clear') this.enter(STATE.TITLE);
-    else if (scene !== 'shop_talk') {
-      if (this.save.stage === STAGES.length - 1) this.enter(STATE.BOSS);
-      else { this.save.stage++; this.persist(); this.enter(STATE.INTRO); }
-    }
+    if (this.shop) { this.shop.menu = 'root'; this.shop.trans = 0; }
+    if (scene === 'shop_talk') return;
+    if (scene === 'boss_clear') { this.enter(STATE.TITLE); return; }
+    if (scene === 'stage_' + (STAGES.length - 1)) { this.enter(STATE.BOSS); return; }
+    this.save.stage = Math.min(this.save.stage + 1, STAGES.length - 1);
+    this.persist();
+    this.enter(STATE.SHOP);
   }
 
   // ---------------- boss ----------------
   tickBoss(inp) {
     const s = this.sim, B = s.boss;
-    if (inp.edge.has('R')) { this.enter(STATE.BOSS); return; }
-    if (B.result) {
-      s.step({ held: new Set(), edge: new Set(), rel: new Set() }); this.routeSim();
-      if (inp.edge.has('SPACE')) this.storyWipe = { scene: 'boss_clear', tick: 0 };
-      return;
-    }
-    if (B.phase === 0) {
+    if (inp.edge.has('R')) { this.restart(); return; }
+    if (B.result && inp.edge.has('SPACE')) { this.beginWipe('boss_clear'); return; }
+    if (B.phase === 0 || B.result) {
       s.step({ held: new Set(), edge: new Set(), rel: new Set() });
-      this.routeSim();
+      if (B.result) this.victoryPose();
+      else {
+        if (B.phase) this.st = this.t = 0;
+        this.routeSim();
+      }
       return;
     }
     this.stepSim(inp);
-    if (B.result) this.bankRun();
-    if (s.fail && s.fail.over) { this.mode = 'boss'; this.enter(STATE.OVER); }
+    if (B.result) this.beginVictory();
+    else if (s.fail) this.updateFailure();
   }
 
   // ---------------- shop ----------------
-  tickShop(inp, dt) {
+  tickShop(inp) {
     const S = this.shop, e = inp.edge;
-    if (S.menu === 'talk' && e.has('ESC')) {
-      this.audio?.stopTalk();
-      this.finishStory(this.dialogue.scene);
-      return;
-    }
-    if (S.trans > 0) {                       // 33-tick diagonal shutter wipe, swap on tick 17
-      if (!S.exiting && S.trans < .5 && S.trans + .0303030303 >= .5) S.musicStart = this.ticks;
-      S.trans += 0.0303030303;
-      if (S.trans >= 1) { S.trans = 0; if (S.exiting) { this.enter(STATE.TITLE); return; } }
+    if (S.menu === 'root' && !this.idleMeal(inp)) return;
+    if (S.menu === 'talk') {
+      const scene = this.dialogue.scene;
+      if (e.has('ESC') || (scene === 'shop_talk' && e.has('C')) || !this.dialogue.tick(e.has('SPACE') || inp.click)) {
+        this.finishStory(scene);
+      }
       return;
     }
     if (S.revealType) {
       const t = ++S.revealTimer, coat = S.revealType === 1;
-      S.angle += (.10 - S.angle) * .25;
       if (t === (coat ? 36 : 39)) {
         this.save[coat ? 'coat' : 'costume'] = S.revealPendingId;
         S.revealApplied = true;
         this.persist();
       }
-      if (!coat && t >= 21 && t < 57 && (t - 21) % 6 === 0) this.emitSfx(SFX.SQUEAK, .68);
-      if (t === (coat ? 41 : 57)) this.emitSfx(coat ? SFX.DRILLY_RISER : SFX.SQUEAK, .73);
+      if (!coat && t >= 21 && t <= 57 && (t - 21) % 6 === 0) this.cue('squeak');
+      if (coat && t === 41) this.cue('riser');
       if (t === (coat ? 93 : 90)) S.revealType = 0;
       return;
     }
+    if (e.has('ESC') || e.has('C')) {
+      if (S.menu === 'root') this.beginWipe(null, true);
+      else S.menu = 'root';
+      return;
+    }
     if (S.menu === 'customize') {
-      S.angle += .007;
-      if (S.angle > Math.PI+.1) S.angle -= 2*Math.PI;
       if (e.has('A') || e.has('D')) {
         S.tab ^= 1;
         S.item = S.tab ? this.save.costume : this.save.coat;
-        this.emitSfx(SFX.STEP, .5);
+        this.cue('step');
         return;
       }
-    }
-    if (S.menu === 'talk') {
-      const alive = this.dialogue.tick(e.has('SPACE') || inp.click);
-      if (!alive) this.finishStory(this.dialogue.scene);
-      return;
-    }
-    if (e.has('ESC') || e.has('C')) {
-      if (S.menu === 'root') { S.exiting = true; S.trans = 0.0001; }
-      else S.menu = 'root';
-      return;
     }
     const cursor = S.menu === 'root' ? 'cur' : S.menu === 'upgrade' ? 'upgrade' : 'item';
     const rows = S.menu === 'root' ? SHOP_ROOT.length : S.menu === 'upgrade' ? UPGRADES.length : WARDROBE[S.tab].length;
     const dir = Number(e.has('S') || e.has('D')) - Number(e.has('W') || e.has('A'));
-    if (dir) { S[cursor] = (S[cursor] + dir + rows) % rows; this.emitSfx(SFX.STEP, 0.5, 0.9375); }
+    if (dir) { S[cursor] = (S[cursor] + dir + rows) % rows; this.cue('step'); }
     if (!e.has('SPACE')) return;
     if (S.menu === 'root') {
-      if (S.cur === 3) { S.exiting = true; S.trans = 0.0001; return; }
+      if (S.cur === 3) { this.beginWipe(null, true); return; }
       S.menu = SHOP_ROOT[S.cur].toLowerCase();
       if (S.menu === 'talk') this.dialogue.start();
       return;
@@ -420,20 +585,20 @@ export class Game {
     if (S.menu === 'upgrade') {
       const skill = UPGRADES[S.upgrade];
       if ((sv.skills & skill.bit) || missingSkill(skill, sv.skills) || sv.seeds < skill.price) {
-        this.emitSfx(SFX.BUMP, 2220 / 4096, 0.9375);
+        this.cue('bump');
         return;
       }
-      sv.seeds -= skill.price; sv.skills |= skill.bit; this.emitSfx(SFX.FANFARE, 2400 / 4096);
+      sv.seeds -= skill.price; sv.skills |= skill.bit; this.cue('fanfare');
     } else {
       const key = S.tab ? 'costume' : 'coat', mask = 1 << S.item;
       const cost = sv[key+'s'] & mask ? 0 : wardPrice(S.tab, S.item);
-      if (sv[key] === S.item || sv.seeds < cost) { this.emitSfx(SFX.BUMP, .4); return; }
+      if (sv[key] === S.item || sv.seeds < cost) { this.cue('bump'); return; }
       sv.seeds -= cost;
       sv[key+'s'] |= mask;
       Object.assign(S, { revealType: S.tab + 1, revealTimer: 0, revealPendingId: S.item,
         revealPrevId: S.tab ? this.save.costume : 0, revealApplied: false });
-      S.angle += (.10 - S.angle) * .25;
-      this.emitSfx(S.tab ? SFX.CURTAIN_SWAP : SFX.SPRAY_PAINT, .73);
+      this.cue(S.tab ? 'curtain' : 'spray');
+      if (!cost) return; // re-equipping an owned item only writes at the actual swap
     }
     this.persist();
   }
@@ -448,117 +613,158 @@ export class Game {
       case STATE.BOSS: this.renderBoss(); break;
       default: this.renderStage(); break;
     }
-    if (this.storyWipe) this.wipe(this.storyWipe.tick / 33);
+    if (this.transition) this.wipe(this.transition.tick / SHUTTER_TICKS, this.transition.exiting);
   }
 
-  applyCam(eye, tgt, fov, ease, shake = 0, cy = 0) {
+  applyCam(eye, tgt, fov, ease, shake = 0, cy = 0, bank = 0, projection = fov) {
     const c = this.cam;
-    if (c.snap) { c.eye = eye.slice(); c.tgt = tgt.slice(); c.fov = fov; c.snap = false; }
-    else {
-      for (let k = 0; k < 3; k++) { c.eye[k] += (eye[k] - c.eye[k]) * ease; c.tgt[k] += (tgt[k] - c.tgt[k]) * ease; }
-      c.fov += (fov - c.fov) * ease;
+    if (c.snap || ease === 1) {
+      c.eye = eye.slice(); c.tgt = tgt.slice(); c.fov = fov; c.snap = false;
+    } else {
+      for (let k = 0; k < 3; k++) { c.eye[k] = lerp(c.eye[k], eye[k], ease); c.tgt[k] = lerp(c.tgt[k], tgt[k], ease); }
+      c.fov = lerp(c.fov, fov, ease);
     }
-    const h = Math.sin(this.ticks * 12.9898) * 43758.5453, j = h - Math.floor(h);
-    const sx = shake ? (j - 0.5) * shake * 14 : 0, sy = shake ? (((j * 7.13) % 1) - 0.5) * shake * 14 : 0;
-    this.r.setCamera(c.eye, c.tgt, c.fov, 0, sx, sy + cy);
+    c.shake = shake; c.bank = bank;
+    const hash = Math.imul(this.ticks, 0x9e3779b9) + 0x62a9d9ed;
+    const sx = -((hash << 16) >> 16) * .000004 * shake * W / 2;
+    const sy = (hash >> 16) * .000004 * shake * H / 2;
+    // mat4_lookat uses the tilted up-vector (bank,1,0). Raster takes a roll angle.
+    const dx = c.tgt[0] - c.eye[0], dy = c.tgt[1] - c.eye[1], dz = c.tgt[2] - c.eye[2];
+    const roll = bank ? Math.atan2(bank * dz * Math.hypot(dx, dy, dz), dx*dx + dz*dz - bank*dx*dy) : 0;
+    this.r.setCamera(c.eye, c.tgt, ease === 1 ? projection : c.fov, roll, sx, sy + cy);
   }
 
   renderLegend() {
     const r = this.r, k = this.st;
     r.clear(0, 0, 0);
-    if (k < 372) {
-      const starts = [0, 132, 264], durs = [132, 132, 108];
-      for (let i = 0; i < 3; i++) {
-        const t = k - starts[i];
-        if (t < 0 || t >= durs[i]) continue;
-        const a = smooth(Math.min(t, durs[i] - t) / 24), v = (255 * a) | 0;
-        r.center(LEGEND[i], 116, [v, v, (v * 0.94) | 0], 1, { shadow: false });
-      }
+    if (k < SLAM_AT) {
+      const i = Math.floor(k / 132), t = k - i * 132;
+      const v = Math.round(255 * smooth(Math.min(t, (i === 2 ? 108 : 132) - t) / 24));
+      r.center(LEGEND[i], 116, [v, v, v], 1, { shadow: false });
       return;
     }
-    // pan down reveals the title scene under the logo
-    if (k >= 504) this.renderTitle(true);
-    const t = k - 372;
-    const steps = [2.0, 1.65, 1.32, 1.0];
-    const idx = Math.min(3, Math.floor(t / 12));
-    const scale = t < 48 ? lerp(steps[idx], steps[Math.min(3, idx + 1)], Math.min(1, (t % 12) / 12) ** 0.5) : 1;
-    const ghosts = Math.min(3, idx);
-    const shine = k >= 411 && k < 444 ? -0.2 + 1.4 * (k - 411) / 33 : -1;
-    const y = k >= 504 ? 76 : 76 + 25 * (1 - smooth((k - 444) / 40)) * (k >= 444 ? 1 : 1);
-    for (let g = ghosts; g >= 1 && t < 60; g--) this.drawLogo(steps[g - 1], y, shine, 0.25 + 0.15 * (3 - g), true);
-    this.drawLogo(scale, y, shine, 1, false);
-    if (k >= 444 && (k >> 5) & 1) r.center('PRESS [SPACE]', 200, C.CREAM);
+    if (k >= PAN_AT) this.renderTitle(true);
+    if (k < SHINE_AT) {
+      const beat = Math.floor((k - SLAM_AT) / 12), phase = k % 12;
+      for (let i = 0; i < beat; i++) {
+        const alpha = LOGO_TRAIL[phase] >> (beat - 1 - i);
+        this.drawLogo(LOGO_SIZE[i] / 256, 76, -256, alpha / 256, true);
+      }
+      const q8 = clamp(LOGO_SIZE[beat] + LOGO_ZOOM[phase], 256, 512);
+      this.drawLogo(q8 / 256, 76 + LOGO_KICK[phase], phase ? -127 : -128);
+    } else {
+      const shine = k < HOLD_AT ? roundEven(152 * (-.2 + 1.4 * (k - SHINE_AT) / 33)) : -256;
+      this.drawLogo(1, 76, shine);
+    }
   }
 
-  // Logo: 152x38 mask built from hud_font, ink gradient, dark-red drop, diagonal shine.
-  drawLogo(scale, cyTop, shine, alpha = 1, ghost = false) {
-    const r = this.r, M = this.logoMask, w = 152, h = 38;
-    const sw = Math.round(w * scale), sh = Math.round(h * scale);
-    const x0 = ((W - sw) / 2) | 0, y0 = Math.round(cyTop + h / 2 - sh / 2);
-    const inks = [[0xff, 0xfd, 0xeb], [0xff, 0xf5, 0xcd], [0xff, 0xdf, 0x9a], [0xff, 0xc0, 0x6d], [0xff, 0xed, 0x72], [0xff, 0xc5, 0x34], [0xff, 0x9a, 0x29], [0xff, 0x65, 0x36]];
-    for (let yy = -2; yy < sh + 3; yy++) for (let xx = -2; xx < sw + 3; xx++) {
-      const mx = Math.floor(xx / scale), my = Math.floor(yy / scale);
-      const inside = mx >= 0 && my >= 0 && mx < w && my < h && M[my * w + mx];
-      const px = x0 + xx, py = y0 + yy;
-      if (px < 0 || py < 0 || px >= W || py >= H) continue;
-      if (inside) {
-        let c = ghost ? [0x98, 0x38, 0x45] : inks[Math.min(7, (my / h * 8) | 0)];
-        if (!ghost && shine > -0.5) {
-          const d = (mx / w) + (my / h) * 0.35 - shine * 1.35;
-          if (d > -0.06 && d < 0.04) c = C.WHITE;
+  // hud_stamp samples the center of each destination pixel using 16.16 coordinates.
+  drawLogo(scale, centerY, shine, alpha = 1, ghost = false) {
+    const r = this.r, mask = this.logoMask, w = 152, h = 38;
+    const sw = Math.floor(w * scale), sh = Math.floor(h * scale);
+    const x0 = (W - sw) >> 1, y0 = centerY - Math.ceil(sh / 2);
+    const step = Math.floor(65536 / scale), half = step >> 1;
+    const slam = shine === -128 || shine === -127;
+    for (let y = 0; y < sh; y++) {
+      const my = (y * step + half) >> 16;
+      for (let x = 0; x < sw; x++) {
+        const mx = (x * step + half) >> 16, j = my * w + mx;
+        const ink = mask[j], i = (y0 + y) * W + x0 + x;
+        if (!ink) {
+          if (slam && (mask[j-1] || mask[j+1] || mask[j-w] || mask[j+w])) r.fb[i] = 0xff000000;
+          continue;
         }
-        if (alpha < 1) r._blend(py * W + px, c, alpha); else r.fb[py * W + px] = r.rgb(c[0], c[1], c[2]);
-      } else if (!ghost) {
-        // dark-red drop shadow (+2,+2) and ink outline
-        const sx = Math.floor((xx - 2) / scale), sy = Math.floor((yy - 2) / scale);
-        if (sx >= 0 && sy >= 0 && sx < w && sy < h && M[sy * w + sx]) r.fb[py * W + px] = r.rgb(0x87, 0x33, 0x45);
+        if (ghost) { r._blend(i, LOGO_GHOST[ink], alpha); continue; }
+        let color = LOGO_INK[ink];
+        if (ink >= 3) {
+          const d = mx + (my >> 1) - 9 - shine;
+          if (Math.abs(d) <= 3 || Math.abs(d + 12) <= 1) color = C.WHITE;
+          else if (shine === -128 || Math.abs(d) <= 7) color = LOGO_FLASH[ink];
+        }
+        r.fb[i] = r.rgb(...color);
       }
     }
   }
 
   titleCamera(panY = 0) {
     this.r.setLight('title');
-    this.cam.snap = true;
-    this.applyCam([0, 0.6 + panY, -3.0], [0, 0.5 + panY, 0], 1.0, 1, 0, 30);
+    const eye = [0, .58 + panY, -2.55], tgt = [0, .52 + panY, 0];
+    // r_title_frame caps magnification and anchors the seated center at row 144.
+    const dy = .322 - eye[1], len = Math.hypot(2.55, .06);
+    const depth = (2.55 ** 2 - .06 * dy) / len, vertical = (dy + .06) * 2.55 / len;
+    const zoom = Math.min(.75 * depth, 1 / Math.tan(.86 / 2));
+    let offset = .20 + zoom * vertical / depth;
+    if (this.state === STATE.LEGEND) offset = Math.max(0, offset);
+    this.applyCam(eye, tgt, .86, 1, 0, offset * H / 2, 0, 2 * Math.atan(1 / zoom));
   }
 
   renderTitle(fromLegend = false) {
-    const r = this.r, T = this.title || (this.title = newTitle(this.rng));
-    r.clearGradient([22, 18, 30], [44, 34, 40]);
-    let panY = 0;
-    if (fromLegend) panY = 2.2 * (1 - smooth((this.st - 504) / 72));
-    this.titleCamera(panY);
-    let lift = 0;
-    const grab = this.state === STATE.GRAB ? this.t : -1;
-    if (grab >= 0) lift = grab < 0.55 ? 0 : (grab - 0.55) ** 2 * 6;
-    const M = drawTitleScene(r, this.pack, this.ticks / 60, [T.pitch + T.sniff, T.yaw, T.roll], T.chew, T.eat > 0, this.save, { lift });
-    if (grab >= 0) {
-      const handY = grab < 0.45 ? 2.2 - smooth(grab / 0.45) * 1.45 : 0.75 + lift;
-      drawHand(r, this.pack, [0, handY, 0.05], grab < 0.45 ? 1 : 0, Math.PI);
+    const r = this.r, T = this.title;
+    r.clear(0, 0, 0);
+    this.titleCamera(fromLegend ? 2.2 * smooth((TITLE_AT - this.st) / 72) : 0);
+    const grab = this.state === STATE.GRAB, t = this.t;
+    const squeeze = grab ? smooth((t - .50) * 10) : 0;
+    const liftT = grab ? clamp((t - .70) / .35, 0, 1) : 0;
+    const lift = 3.88 * liftT ** 4;
+    const squash = grab ? 1 - .34 * squeeze + .18 * liftT : 1 + .028 * Math.sin(t * 3.65);
+    drawTitleScene(r, this.pack, t, [T.pitch, T.yaw, T.roll], T.chew, T.eat > 0, this.save,
+      { lift, squash, yaw: .48869219 - .33, regrip: T.regrip, mealScale: T.eat ? T.eat / T.eatTotal : 0 });
+    if (grab && t < 1.05) {
+      const handZ = 1.19 - 1.125 * smooth((t - .38) / .12);
+      const handY = t <= .45 ? -.73 + 1.98 * smooth((t / .45) ** 3) :
+        t <= .7 ? 1.25 - .957 * smooth((t - .45) / .15) : lift + .293 * squash / .66;
+      drawHand(r, this.pack, [0, handY, handZ], 1 - squeeze, 3.05432619);
     }
     r.postGain();
-    if (fromLegend) return;
-    this.drawLogo(1, 76, -1);
+    if (fromLegend || grab) return;
+    this.drawLogo(1, 76, -256);
     const locked = this.save.stage > this.save.unlocked;
     const label = STAGES[this.save.stage].name;
-    const lw = r.textW(label) + (locked ? r.textW('  LOCKED') : 0);
-    const left = (W - lw) >> 1;
+    const left = ((W - r.textW(label)) >> 1) - (locked ? 24 : 0);
     r.text(label, left, 183, locked ? [0xb4, 0xbc, 0xc5] : C.MINT);
-    if (locked) r.text('LOCKED', left + r.textW(label + '  '), 183, C.CORAL);
-    r.text('[A] <', ((W - lw) / 2 | 0) - 40, 183, C.CREAM);
-    r.text('> [D]', ((W + lw) / 2 | 0) + 10, 183, C.CREAM);
-    if (locked) r.center('CLEAR PREV STAGE', 197, C.CREAM, 2);
-    else r.text('PRESS [SPACE] TO START', 29, 197, ((this.ticks >> 5) & 1) ? C.GOLD : C.CREAM, 2);
-    r.center('[C] SHOP', 220, C.ICE);
-    if (!this.save.tutDone) r.text('[T] TUTORIAL', 4, 4, C.LILAC);
+    if (locked) r.text('LOCKED', W - 36 - left, 183, C.CORAL);
+    r.text('[A] <', left - 36, 183, C.ICE);
+    r.text('> [D]', W + 6 - left, 183, C.ICE);
+    if (locked) banner(r, 'CLEAR PREV STAGE', 197, C.CREAM, 2);
+    else r.text('PRESS [SPACE] TO START', 29, 197, (this.ticks & 32) ? C.CREAM : C.GOLD, 2);
+    r.text('[C] SHOP', 137, 220, C.ICE);
+  }
+
+  trackCamera() {
+    const s = this.sim, p = s.p, f = s.fail, tut = this.mode === 'tutorial';
+    const P = f ? f.pos : s.playerPos();
+    let { eye, tgt } = followView(P, s.surfaceY(), tut);
+    let fov = tut ? 1.12 : Math.min(1.36, 1.12 + .13 * p.panic - .05 * Math.min(P[2], 0) * p.h);
+    let ease = s.attack === ATK.DASH ? .66 : .115;
+    let shake = .11 * p.panic + .078 * (1 - p.stability);
+    if (f?.kind === 'spinout') {
+      eye = [P[0] * .24 - .25, 7.20, P[2] * .25 - 4.85];
+      tgt = [P[0] * .70, P[1] * .82 + .22, P[2] * .70];
+      fov = .96; ease = .32; shake = .11;
+    } else if (f) {
+      const v = f.vel;
+      eye = [P[0] + .93 - .075 * v[0], P[1] + 2.75, P[2] - 5.55 - .075 * v[2]];
+      tgt = [P[0] + .04 * v[0], P[1] + .26 + .04 * v[1], P[2] + .04 * v[2]];
+      fov = 1.23; ease = .29; shake = .072 * Math.max(0, 1 - this.t);
+    }
+    // Easing belongs to the simulation tick. Repainting never advances the chase.
+    const prev = this.cam.snap ? null : this.chase;
+    if (prev) {
+      for (let i = 0; i < 3; i++) {
+        eye[i] = lerp(prev.eye[i], eye[i], ease);
+        tgt[i] = lerp(prev.tgt[i], tgt[i], ease);
+      }
+      fov = lerp(prev.fov, fov, ease);
+      shake = Math.max(shake, prev.shake - .025);
+    }
+    if (this.save.stage === 0) eye[2] = Math.max(-8.50, eye[2]);
+    this.chase = { eye, tgt, fov, shake: Math.max(shake, s.shake), tick: this.ticks };
+    this.cam.snap = false;
   }
 
   stageCamera() {
     const s = this.sim, p = s.p, P = s.playerPos();
-    const tut = this.mode === 'tutorial';
-    const follow = [P[0] * 0.08, P[1] * 0.04 + 3.65, P[2] * 0.04 - 7.25 - 0.34 * s.surfaceY()];
-    const center = [P[0] * 0.18, P[1] * 0.06 + (tut ? 1.30 : 1.35), P[2] * 0.04 + (tut ? 2.70 : 3.10)];
-    let eye, tgt, fov, ease = 0.115, shake = 0;
+    let eye, tgt, fov, shake = 0, bank = 0;
     if (this.state === STATE.INTRO) {
       // Native opening_view uses absolute shot time, even on a skipped frame.
       const t = this.t, crane = t < 1.5;
@@ -572,21 +778,17 @@ export class Game {
         tgt = crane ? [0, 2.85, 10] : [0, lerp(1.60, 1.75, k), lerp(1.05, 0.55, k)];
         fov = crane ? lerp(1.20, 1.16, k) : lerp(1.06, 1.10, k);
       } else {
-        const k = smooth((t - 2.7) / 0.7);
-        eye = dollyEnd.map((v, i) => lerp(v, follow[i], k));
-        tgt = [0, 1.75, 0.55].map((v, i) => lerp(v, center[i], k));
+        const k = smooth((t - 2.7) / .7);
+        const tut = this.mode === 'tutorial';
+        if (!tut) P[1] = dropPose(t, s.surfaceY()).y;
+        const target = followView(P, s.surfaceY(), tut);
+        eye = dollyEnd.map((v, i) => lerp(v, target.eye[i], k));
+        tgt = [0, 1.75, .55].map((v, i) => lerp(v, target.tgt[i], k));
         fov = lerp(1.10, 1.12, k);
       }
-      ease = 1;
-    } else if (s.fail && s.fail.kind === 'spinout') {
-      const F = s.fail.pos;
-      eye = [F[0] * 0.24 - 0.25, 7.20, F[2] * 0.25 - 4.85]; tgt = [F[0] * 0.7, F[1] * 0.82 + 0.22, F[2] * 0.7]; fov = 0.96; ease = 0.32;
-    } else if (s.fail) {
-      const F = s.fail.pos, v = s.fail.vel;
-      eye = [F[0] + 0.93 - v[0] * 0.075, F[1] + 2.75, F[2] - 5.55 - v[2] * 0.075]; ease = 0.29; fov = 1.23; shake = 0.072 * Math.max(0, 1 - s.fail.t);
-      tgt = [F[0] + 0.04 * v[0], F[1] + 0.26, F[2] + 0.04 * v[2]];
     } else if (this.state === STATE.CLEAR) {
-      const cut = Math.floor(this.t / 2.2) % 4, ct = (this.t % 2.2) / 2.2;
+      const tick = this.st - (this.storyWipe?.tick || 0);
+      const cut = Math.floor(tick / 132) % 4, ct = tick % 132 / 132;
       const [start, sweep, distance, height, aim, lens] = [
         [-0.78, 0.31, 2.30, 0.81, 0.25, 0.72], [-1.36, -0.42, 2.65, 0.76, 0.28, 0.86],
         [0, TAU, 8, 7.15, 1.56, 1.08], [-2.42, -0.26, 2.36, 0.85, 0.30, 0.84],
@@ -594,64 +796,87 @@ export class Game {
       const a = start + (cut === 2 ? sweep * ct : p.a + sweep * smooth(ct));
       const [x,y,z] = cut === 2 ? [0,0,0] : P;
       eye = [x + Math.sin(a)*distance, y + height, z - Math.cos(a)*distance];
-      eye[1] = Math.max(eye[1], trackSurface(eye[0], eye[2], s.tilt) + 0.24);
-      tgt = [x, y + aim, z]; fov = lens; ease = 1;
+      if (cut !== 2) eye[1] = Math.max(eye[1], trackSurface(eye[0], eye[2], s.tilt) + .24);
+      // raster.asm r_direct applies the hero turn and the 12-tick lens kick after clearance.
+      if (cut === 0) {
+        eye[0] = x + Math.sin(a + .31) * distance;
+        eye[2] = z - Math.cos(a + .31) * distance;
+      }
+      const kick = Math.max(0, 1 - ct * 11) ** 2;
+      tgt = [x, y + aim - [.026,.025,0,.042][cut], z];
+      bank = [-.115,.135,-.065,.105][cut] * kick;
+      fov = lens + [0,-.04,-.09,-.025][cut] - .088 * kick;
     } else {
-      eye = follow; tgt = center;
-      fov = tut ? 1.12 : Math.min(1.36, 1.12 + 0.13 * p.panic + -0.05 * Math.min(P[2], 0) * p.h);
-      if (s.attack === ATK.DASH) ease = 0.66;
-      shake = 0.11 * p.panic + 0.078 * (1 - p.stability) + s.shake * 0.6;
-      // Tokusatsu cut-ins
-      if (s.cine) {
-        const k = s.cine.t / s.cine.dur, pulse = Math.sin(k * Math.PI);
-        if (s.cine.id === 'axel') { eye = [P[0] * 0.3, P[1] + 1.6 + pulse, P[2] - 3.2]; tgt = [P[0], P[1] + 0.5, P[2]]; ease = 0.3; }
-        else if (s.cine.id === 'whip') { eye = [eye[0] - 2.5 * k, eye[1] - 1.2 * k, eye[2]]; ease = 0.35; }
+      if (this.cam.snap || this.chase?.tick !== this.ticks) this.trackCamera();
+      ({ eye, tgt, fov, shake } = this.chase);
+      const cut = this.state === STATE.PLAY && !s.fail && s.cine;
+      const shot = cut && CUTS[cut.id];
+      if (shot && cut.t > 0 && cut.dur > 0) {
+        const rem = clamp(cut.t / cut.dur, 0, 1), u = 1 - rem;
+        const weight = smooth(cut.id === 'whip' ? 1.25 * rem : Math.min(3 * rem, 6.5 * u));
+        const [from, sweep, aim] = shot;
+        const speed = clamp(cut.param ?? s.omega / OMEGA_MAX, 0, 1);
+        if (cut.id === 'axel' && u < .25) {
+          eye = [P[0], P[1] + .94, P[2] - 2.44];
+          tgt = [P[0], P[1] + .18, P[2]];
+          fov = .85; bank = .076;
+        }
+        eye = eye.map((v,i) => {
+          const at = P[i] + from[i] + u * sweep[i];
+          return lerp(v, i === 1 ? Math.max(1.57, at) : at, weight);
+        });
+        tgt = tgt.map((v,i) => lerp(v, P[i] + aim[i], weight));
+        fov = lerp(fov, from[3] + u * sweep[3] - .075 * speed, weight);
+        bank = lerp(bank, aim[3], weight);
       }
     }
-    if (this.save.stage === 0) eye[2] = Math.max(-8.50, eye[2]);
-    this.applyCam(eye, tgt, fov, ease, shake);
+    this.applyCam(eye, tgt, fov, 1, shake, 0, bank);
   }
 
   renderStage() {
     const r = this.r, s = this.sim;
     r.setLight('arena');
     r.clear(16, 15, 27);
-    r.fog = { near: 14, rate: 0.018, max: 0.55, color: [32, 33, 26] };
+    r.fog = { near: 14, rate: 0.018, max: 0.55, color: [26, 33, 32] };
     if (this.state === STATE.OVER) {
       if (this.save.costume) this.applyCam([0, .70, -7.65], [0, .545, -5.30], .86, 1);
       else this.applyCam([0, .63, -6.85], [0, .40, -5.30], .84, 1);
       drawGameOver(r, this.pack, this.stage, s, this.save, this.st);
       r.fog = null;
       r.postGain();
-      r.center('GAME OVER', 14, C.CORAL, 3);
-      r.center(`SCORE ${s.score}   BEST ${this.save.best}`, 43, C.CREAM);
-      r.center('[R] RETRY  [ESC] TITLE', 223, C.CREAM);
+      banner(r, 'GAME OVER', 14, C.CORAL, 3);
+      hudText(r, 'SCORE', 79, 43, C.GOLD);
+      hudNumber(r, s.score, 6, 151, 43);
+      hudText(r, 'BEST', 169, 43, C.LILAC);
+      hudText(r, formatTime(this.bestTime), 199, 43, C.CREAM);
       return;
     }
     this.stageCamera();
     drawStage(r, this.pack, this.stage, s);
-    const hide = !!s.fail || this.state === STATE.INTRO;
-    drawDishActors(r, this.pack, s, this.save, hide);
-    if (this.state === STATE.INTRO) this.drawIntroDrop();
+    if (this.state === STATE.INTRO) {
+      if (this.mode === 'tutorial') drawDishActors(r, this.pack, s, this.save);
+      else this.drawIntroDrop();
+    } else drawDishActors(r, this.pack, s, this.save, !!s.fail);
     if (s.fail) this.drawRagdoll();
     for (const q of s.particles) r.billboard([q.x, q.y, q.z], 0.05, q.c);
     r.fog = null;
     r.postGain();
-    this.speedLines();
-    if (s.flash > 0.4) r.rect(0, 0, W, H, [255, 35, 24], (s.flash - 0.4) * 0.85);
+    if (this.state === STATE.PLAY && this.mode === 'stage') this.speedLines();
+    if (s.flash > 0) impactFlash(r, this.ticks, s.flash);
     this.hudStage();
   }
 
   drawIntroDrop() {
-    const s = this.sim, t = this.t, p = s.p;
-    if (t < 2.7) return;
-    const S = trackPoint(p.a, p.r, s.tilt);
-    const drop = t < 3.05 ? 2.6 * (1 - smooth((t - 2.7) / 0.35)) : 0;
-    const handUp = t > 3.2 ? (t - 3.2) * 6 : 0;
-    const P = [S[0], S[1] + drop, S[2]];
-    const rig = hamsterRig({ pose: t < 3.05 ? POSE.JUMP : POSE.RUN, stride: 0, strideRate: 0, head: [0, Math.sin(t * 3) * 0.3, 0] });
-    drawHamster(this.r, this.pack, hamsterModel(P, Math.PI - p.a, 0, 0, 1 + 0.03 * Math.sin(t * 9)), rig, TEX.PLAYER, this.save);
-    drawHand(this.r, this.pack, [P[0], P[1] + 0.75 + handUp, P[2]], t > 3.2 ? 1 : 0, Math.PI);
+    if (this.t < 2.7) return;
+    const s = this.sim, p = s.p, P = trackPoint(p.a, p.r, s.tilt);
+    const { y, squash, handY, open } = dropPose(this.t, P[1]);
+    // Keep the carried actor out of simulation and hide pickups until PLAY.
+    const intro = Object.create(s);
+    intro.p = { ...p, h: y - P[1], squash, pitch: Math.cos(p.a) * s.tilt,
+      roll: -Math.sin(p.a) * s.tilt - Math.atan(CUP_SLOPE * p.r) };
+    intro.seeds = [];
+    drawDishActors(this.r, this.pack, intro, this.save);
+    drawHand(this.r, this.pack, [P[0], handY, P[2]], open, 0);
   }
 
   drawRagdoll() {
@@ -664,13 +889,37 @@ export class Game {
 
   speedLines() {
     const s = this.sim, r = this.r;
-    if (!s || !s.p.running || s.fail || this.state !== STATE.PLAY) return;
-    const k = clamp((s.omega - 7) / 12, 0, 1);
-    if (k <= 0) return;
-    const n = (4 + 10 * k) | 0, rng = new Rng((this.ticks * 2654435761) >>> 0);
-    for (let i = 0; i < n; i++) {
-      const y = 20 + rng.u32() % 200, len = 20 + rng.u32() % (40 + 80 * k), x = rng.u32() % W;
-      for (let xx = x; xx < Math.min(W, x + len); xx++) r._blend(y * W + xx, C.CREAM, 0.28 * k);
+    if (!s || s.fail || s.cine?.id === 'axel' || (!s.p.running && !(s.omega > 5.8 || s.dashSpeed > .5))) return;
+    // raster.asm r_screen_motion projects a one-second velocity vector through
+    // the current lens. A held frame retains the last physical displacement.
+    let speed = 0;
+    if (this.motionFrom) {
+      const p = s.playerPos(), a = r.project(p);
+      const b = r.project(p.map((v, i) => v + HZ * (v - this.motionFrom[i])));
+      if (a) speed = b ? Math.min(1, Math.hypot(b[0] - a[0], b[1] - a[1]) / 120) : 1;
+    }
+    // fx_motion uses fixed lanes and animates only the length of each stroke.
+    const gain = 112 + roundEven(108 * speed);
+    let seed = 0x41c64e6d;
+    for (let lane = 0; lane < H; lane += 14) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const y = lane + ((seed >>> 24) & 7) - 3;
+      if (((seed >>> 20) & 15) < 3 || y < 0 || y >= H) continue;
+      const phase = (seed + (2 + ((seed >>> 8) & 3)) * this.ticks) & 63;
+      let length = 54 + ((seed >>> 16) & 31) + Math.min(phase, 63 - phase);
+      if (y >= 58 && y < H - 58) length = (length * 3) >> 2;
+      const alpha = ((184 + ((seed >>> 12) & 63)) * gain) >> 8;
+      const step = seed & 1 ? -1 : 1;
+      for (let j = 0; j < (seed & 8 ? 3 : 1); j++) {
+        const row = y + j * j, n = length >> j, fade = Math.floor(65536 / n);
+        if (row >= H) break;
+        const ink = j ? [111,209,255] : seed & 1024 ? [232,248,255] : C.WHITE;
+        let index = row * W + (step < 0 ? W - 1 : 0);
+        for (let i = 0; i < n; i++, index += step) {
+          const t = (65536 - i * fade) >> 8, curve = (t * (128 + (t >> 1))) >> 8;
+          r._blend(index, ink, ((curve * alpha) >> 8) / 256);
+        }
+      }
     }
   }
 
@@ -678,53 +927,72 @@ export class Game {
   hudStage() {
     const r = this.r, s = this.sim;
     if (this.mode === 'tutorial') { this.hudTutorial(); return; }
-    const rpm = Math.round(s.omega * 9.549296586);
+    if (this.state === STATE.INTRO) {
+      r.text(this.stage.name, 11, 10, C.GOLD, 2);
+      r.text('[SPACE] SKIP', 11, 223, C.MINT);
+      r.text('[ESC] TITLE', 244, 223, C.ICE);
+      return;
+    }
+    const speed = clamp(s.omega * 9.549296586, 0, 200);
+    const rpm = roundEven(speed), fill = roundEven(speed * .48);
     const rc = rpm < 25 ? C.ICE : rpm < 75 ? C.MINT : rpm < 100 ? C.GOLD : rpm < 150 ? C.ORANGE : C.CORAL;
-    r.text('RPM', 11, 9, C.CREAM); r.right(String(rpm).padStart(3, '0'), 106, 9, rc);
-    r.rect(11, 18, 95, 4, C.INK);
-    r.rect(11, 18, Math.min(95, rpm * 0.48), 4, rc);
-    for (let x = 6; x < 95; x += 6) r.rect(11 + x, 18, 1, 4, C.INK);
-    const progress = clamp(s.survive / 45, 0, 1);
-    const tenths = Math.ceil(Math.round(2700 * (1 - progress)) / 6);
-    r.text('TIME', 11, 25, C.ICE);
-    r.right((tenths / 10).toFixed(1).padStart(4, '0'), 106, 25, C.CREAM);
-    r.rect(11, 34, 95, 4, C.INK); r.rect(11, 34, Math.round(95 * progress), 4, C.ICE);
-    r.text('SCORE', 214, 9, C.GOLD); r.right(String(s.score).padStart(6, '0'), 309, 9, C.CREAM);
-    r.text('SEEDS', 214, 20, C.MINT); r.right(String(this.save.seeds + (s.banked ? 0 : s.runSeeds)).padStart(3, '0'), 309, 20, C.CREAM);
-    if (s.hits) { r.text('HITS', 214, 31, C.CORAL); r.right(String(s.hits).padStart(2, '0'), 309, 31, C.CREAM); }
-    if (s.combo >= 2 && s.comboTimer > 0) {
-      const txt = `COMBO x${s.combo}`, sc = 2;
-      const pop = s.comboPop > 0 ? -Math.round(s.comboPop * 3) : 0;
-      r.right(txt, 310, 52 + pop, C.GOLD, sc);
-      r.rect(310 - r.textW(txt, sc), 70, r.textW(txt, sc) * (s.comboTimer / 3.2), 2, [0xff, 0xc5, 0x34]);
+    hudText(r, 'RPM', 11, 9, C.CREAM);
+    hudNumber(r, rpm, 3, 106, 9, rc);
+    r.rect(11, 18, 48, 4, [0x34,0x47,0x58]);
+    r.rect(59, 18, 47, 4, [0x60,0x33,0x3b]);
+    for (const [lo, hi, color] of RPM_BANDS) {
+      if (fill <= lo) break;
+      r.rect(11 + lo, 18, Math.min(hi, fill) - lo, 4, color);
     }
-    if (s.slowmo < 0.95) r.center('SLOW-MO', 5, C.ICE);
-    if (s.trickTimer > 0 && s.trick) r.center(s.trickText, 201, C.GOLD, 2);
-    if (s.caption && this.state !== STATE.CLEAR) {
-      const cap = s.caption.text, bad = /SPINOUT|MARS|KO|BONK/.test(cap);
-      r.center(cap, 219, bad ? C.CORAL : C.CREAM, 1, bad ? { jit: (i) => HUD_JITTER[(i + this.ticks) & 15] } : undefined);
-    }
+    for (let x = 16; x < 106; x += 6) r.rect(x, 18, 1, 4, C.INK);
+    const progress = clamp(s.survive / ROUND_SECONDS, 0, 1);
+    const ticksLeft = Math.max(0, roundEven((ROUND_SECONDS - s.survive) * HZ));
+    const tenths = Math.ceil(ticksLeft / 6);
+    hudText(r, 'TIME', 11, 25, C.ICE);
+    hudText(r, (tenths / 10).toFixed(1).padStart(4, '0'), 82, 25, C.CREAM);
+    r.rect(11, 34, 95, 4, BAR_INK);
+    r.rect(11, 34, roundEven(95 * progress), 4, C.ICE);
+    hudText(r, 'SCORE', 214, 9, C.GOLD);
+    hudNumber(r, s.score, 6, 309, 9);
+    hudText(r, 'SEEDS', 214, 20, C.MINT);
+    hudNumber(r, this.save.seeds, 3, 309, 20);
+    if (s.hits) { hudText(r, 'HITS', 214, 31, C.CORAL); hudNumber(r, s.hits, 2, 309, 31); }
     if (this.state === STATE.CLEAR) {
-      r.center('STAGE CLEAR!!', 178, C.GOLD, 2);
-      r.center(`RANK ${this.rank}`, 197, this.rank === 'S' ? C.GOLD : C.MINT, 2);
-      r.center(`[SPACE] ${this.save.stage === STAGES.length - 1 ? 'FINAL BOSS!!' : 'NEXT STAGE'}  [R] RETRY  [ESC] TITLE`, 223, C.CREAM);
+      banner(r, 'STAGE CLEAR!!', 178, C.GOLD, 2);
+      banner(r, 'RANK ' + this.rank, 197, C.MINT, 2);
+      const next = this.save.stage === STAGES.length - 1 ? 'FINAL BOSS!!' : 'STORY + SHOP';
+      banner(r, '[SPACE] ' + next + '  [R] RETRY  [ESC] TITLE', 222, C.ICE);
+      return;
+    }
+    if (s.combo >= 2) hudCombo(r, s);
+    if (s.slowmo > 0 && s.slowmo < .85) banner(r, 'SLOW-MO', 5, C.ICE);
+    let failure = '';
+    if (s.fail) {
+      const spin = s.fail.kind === 'spinout';
+      failure = spin ? 'TOO FAST!! SPINOUT!!' : 'ON HIS WAY TO MARS!!';
+      banner(r, failure, 201, spin ? C.CORAL : C.GOLD, 2);
+    } else if (s.trickTimer > 0 && s.trick) banner(r, s.trickText, 201, C.GOLD, 2);
+    if (s.caption && s.caption.text !== failure) {
+      const row = !s.fail ? 219 : s.caption.text.startsWith('KO!!') ? 183 : 155;
+      banner(r, s.caption.text, row, C.CREAM);
     }
   }
 
   hudTutorial() {
     const r = this.r, s = this.sim;
-    r.text('[ESC] TITLE', 244, 223, C.CREAM);
+    r.text('[ESC] TITLE', 244, 223, C.ICE);
     if (this.state === STATE.INTRO) {
-      r.text('TUTORIAL', 11, 10, C.GOLD);
+      hudText(r, 'TUTORIAL', 11, 10, C.GOLD);
       r.text('[SPACE] SKIP', 11, 223, C.MINT);
       return;
     }
-    const step = Math.min(4, s.tutStep + 1);
-    r.text(`STEP ${step}/4`, 71, 184, C.ICE);
+    const step = Math.min(4, s.tutStep);
+    r.text('STEP ' + Math.min(4, step + 1) + '/4', 71, 184, C.ICE);
     const prompts = ['HOLD [D] TO RUN', 'PRESS [W] / [S] TO STEER', 'HOLD [A] TO BRAKE', 'PRESS [SPACE] TO JUMP', 'TUTORIAL COMPLETE!!'];
-    r.rect(128, 185, 122, 5, C.INK); r.rect(128, 185, 122 * clamp(s.tutProg, 0, 1), 5, C.MINT);
-    r.center(prompts[s.tutStep], 200, s.tutStep === 4 ? C.GOLD : C.CREAM, 2);
-    if (s.tutStep === 4) r.text('[SPACE] SKIP', 4, 223, C.CREAM);
+    r.rect(129, 186, 122, 5, C.INK);
+    r.rect(128, 185, 122, 5, BAR_INK);
+    r.rect(128, 185, step === 4 ? 122 : roundEven(122 * clamp(s.tutProg, 0, 1)), 5, C.MINT);
+    banner(r, prompts[step], 200, step === 4 ? C.GOLD : C.CREAM, 2);
   }
 
   // ---------------- boss render ----------------
@@ -732,15 +1000,10 @@ export class Game {
     const r = this.r, s = this.sim, B = s.boss;
     r.setLight('arena');
     r.clear(16, 15, 27);
-    r.fog = { near: 14, rate: 0.018, max: 0.55, color: [32, 33, 26] };
-    let eye = [0, 5.45, -8.10], tgt = [0, 1.95, 0], fov = 1.05;
-    if (B.phase === 0) {
-      const k = smooth((B.timer - 100) / 68);
-      eye = [0, lerp(2.21, 5.45, k), lerp(-4.28, -8.10, k)]; tgt = [0, lerp(3.03, 1.95, k), lerp(2.0, 0, k)]; fov = lerp(0.824, 1.05, k);
-      this.cam.snap = true;
-    }
-    if (s.fail) { const F = s.fail.pos; tgt = [F[0] * 0.5, Math.max(1, F[1]), F[2] * 0.5]; }
-    this.applyCam(eye, tgt, fov, 0.12, s.shake * 0.6 + (B.stun > 100 ? 0.3 : 0));
+    r.fog = { near: 14, rate: 0.018, max: 0.55, color: [26, 33, 32] };
+    const k = B.phase === 0 ? smooth((B.timer - 132) / 36) : 1;
+    this.applyCam([0, lerp(2.21, BOSS_VIEW.eye[1], k), lerp(-4.28, BOSS_VIEW.eye[2], k)],
+      [0, lerp(3.03, BOSS_VIEW.tgt[1], k), 0], lerp(.824, BOSS_VIEW.fov, k), 1, s.shake);
     drawStage(r, this.pack, this.stage, s);
     drawDishActors(r, this.pack, s, this.save, !!s.fail);
     if (s.fail) this.drawRagdoll();
@@ -749,56 +1012,68 @@ export class Game {
     for (const q of s.particles) r.billboard([q.x, q.y, q.z], 0.05, q.c);
     r.fog = null;
     r.postGain();
-    if (s.flash > 0.4) r.rect(0, 0, W, H, [255, 35, 24], (s.flash - 0.4) * 0.85);
-    // letterbox matte during the entrance (hud_boss_matte)
+    if (B.phase && !B.result) this.speedLines();
+    if (s.flash > 0) impactFlash(r, this.ticks, s.flash);
+    this.hudBoss();
+  }
+
+  hudBoss() {
+    const r = this.r, s = this.sim, B = s.boss;
     if (B.phase === 0) {
-      const m = B.timer < 140 ? 25 : Math.round(25 * smooth((168 - B.timer) / 28));
-      r.rect(0, 0, W, m, [0, 0, 0]); r.rect(0, H - m, W, m, [0, 0, 0]);
-      if (B.timer > 60) { r.center('B O S S', 70, C.CORAL, 2); r.center('LORD CHEEKPUFF', 92, C.GOLD, 2); }
+      const m = roundEven(25 * smooth((168 - B.timer) / 28));
+      if (!m) return;
+      r.rect(0, 0, W, m, [0,0,0]);
+      r.rect(0, H - m, W, m, [0,0,0]);
+      for (const x of [112, 190]) r.rect(x, m - 13, 18, 1, [0xb8,0x82,0x42]);
+      banner(r, 'B O S S', m - 20, C.GOLD);
+      banner(r, 'LORD CHEEKPUFF', H - m + 1, C.CREAM, 2);
       return;
     }
     if (B.result) {
-      r.center('BOSS CLEAR!!', 5, C.GOLD, 2);
-      r.center('+25 SEEDS', 176, C.MINT, 2);
-      r.center(`RANK ${B.result === 'win' ? 'S' : rankFor(s.score, s.hits)}   SCORE ${s.score}`, 197, C.CREAM, 2);
-      r.center('[SPACE] ENDING  [R] REMATCH  [ESC] TITLE', 220, C.CREAM);
+      banner(r, 'BOSS CLEAR!!', 5, C.GOLD, 2);
+      banner(r, '+25 SEEDS', 176, C.MINT, 2);
+      banner(r, 'SCORE ' + String(s.score).padStart(6, '0') + '   RANK ' + this.rank, 197, C.CREAM, 2);
+      banner(r, '[SPACE] ENDING  [R] REMATCH  [ESC] TITLE', 220, C.ICE);
       return;
     }
-    // top row
-    r.text('LORD CHEEKPUFF', 9, 4, C.CREAM);
-    r.text('HP', 102, 4, C.CREAM);
-    for (let i = 0; i < 3; i++) r.rect(117 + 14 * i, 5, 11, 6, i < B.hp ? C.CORAL : C.INK);
-    const ticksLeft = Math.max(0, 2700 - B.fight);
-    const seconds = Math.ceil(ticksLeft / 60), ink = seconds <= 5 ? C.CORAL : C.GOLD;
-    r.rect(226, 5, 62, 5, C.INK); r.rect(227, 6, Math.ceil(ticksLeft / 45), 3, ink);
-    r.text(String(seconds).padStart(2, '0') + 'S', 294, 4, ink);
-    r.text('SCORE', 9, 227, C.GOLD); r.text(String(s.score).padStart(6, '0'), 45, 227, C.CREAM);
-    if (s.hits) { r.text('HITS', 9, 216, C.CORAL); r.right(String(s.hits).padStart(2, '0'), 57, 216, C.CREAM); }
-    if (B.stun > 0) r.center('STUN!', 227, C.MINT);
+    hudText(r, 'LORD CHEEKPUFF', 9, 4, C.CREAM);
+    hudText(r, 'HP', 102, 4, C.CREAM);
+    r.rect(116, 3, 41, 9, C.INK);
+    for (let i = 0; i < 3; i++) {
+      r.rect(117 + 14 * i, 4, 11, 1, i < B.hp ? [255,176,138] : [117,80,92]);
+      r.rect(117 + 14 * i, 5, 11, 6, i < B.hp ? C.CORAL : [73,51,62]);
+    }
+    const ticksLeft = clamp(ROUND_TICKS - B.fight, 0, ROUND_TICKS);
+    const seconds = Math.ceil(ticksLeft / HZ), ink = seconds <= 5 ? C.CORAL : C.GOLD;
+    r.rect(226, 5, 62, 5, C.INK);
+    r.rect(227, 6, 60, 3, [0x47,0x3a,0x48]);
+    r.rect(227, 6, Math.ceil(ticksLeft / (ROUND_TICKS / 60)), 3, ink);
+    hudText(r, String(seconds).padStart(2, '0') + 'S', 294, 4, ink);
+    hudText(r, 'SCORE', 9, 227, C.GOLD);
+    hudText(r, String(s.score).padStart(6, '0'), 45, 227, C.CREAM);
+    if (s.hits) { hudText(r, 'HITS', 9, 216, C.CORAL); hudNumber(r, s.hits, 2, 57, 216); }
+    if (B.stun > 0) hudText(r, 'STUN!', 145, 227, C.MINT);
     else if (B.open) {
       const canSpin = s.ownedSkills & SKILL.SPIN_CHARGE;
-      r.center(canSpin ? 'SPIN TO HIT!' : 'SURVIVE 45S!', 227, canSpin ? C.GOLD : C.ICE);
+      hudText(r, canSpin ? 'SPIN TO HIT!' : 'SURVIVE 30S!', 124, 227, canSpin ? C.GOLD : C.ICE);
     }
-    if (s.trickTimer > 0 && s.trick) r.center(s.trickText, 190, C.GOLD, 1);
-    if (s.caption) r.center(s.caption.text, 205, /BONK/.test(s.caption.text) ? C.CORAL : C.CREAM, 1);
+    const feedback = s.caption?.text;
+    if (feedback === 'HIT!') hudText(r, feedback, 9, 205, C.MINT);
+    else if (feedback === 'BONK! -2000') hudText(r, feedback, 9, 205, C.CORAL);
+    else if (feedback === 'CLOSE CALL! +500') hudText(r, feedback, 9, 205, C.GOLD);
   }
 
   // ---------------- shop render ----------------
   renderShop() {
     const r = this.r, S = this.shop, t = this.ticks / 60;
-    // During the first half of the enter wipe the title is still shown.
-    if (S.trans > 0 && S.trans < 0.5 && !S.exiting) { this.renderTitle(); this.wipe(S.trans); return; }
-    if (S.trans >= 0.5 && S.exiting) { this.renderTitle(); this.wipe(S.trans); return; }
     r.setLight('shop');
     const shot = S.menu === 'talk' ? this.dialogue.shot : S.menu === 'root' ? SHOT.WIDE_COUNTER : SHOT.CUSTOMIZE_ORBIT;
-    let eye, tgt, fov = 0.9;
+    let eye, tgt, fov;
     if (S.menu === 'upgrade') {
-      const angle = 0.42 * this.t;
-      // Keep the face in the gap between the names and the REQ column.
-      const sin = Math.sin(angle), cos = Math.cos(angle);
-      eye = [2.16 * sin, 0.86, -0.1 - 2.16 * cos];
-      tgt = [-0.06 * cos, 0.02, -0.1 - 0.06 * sin];
-      fov = 0.92;
+      const angle = .42 * this.t;
+      eye = [1.86 * Math.sin(angle), .86, -1.86 * Math.cos(angle)];
+      tgt = [0, .110, 0];
+      fov = .90;
     } else if (shot === SHOT.CUSTOMIZE_ORBIT) {
       const booth = S.revealType === 2;
       const remaining = booth ? (90-S.revealTimer)/10 : (93-S.revealTimer)/7;
@@ -807,33 +1082,27 @@ export class Game {
       eye = [distance*Math.sin(S.angle), .86+(booth ? .21 : .07)*pull, -distance*Math.cos(S.angle)];
       tgt = [0,.20+(booth ? .51 : .15)*pull,0];
       fov = 1.10;
+    } else {
+      const motion = this.dialogue.line.motion;
+      const reply = shot === SHOT.CLERK_CLOSE && (motion === 1 || motion === 4);
+      const lens = SHOP_SHOTS[reply ? 3 : shot];
+      // Clerk, counter and camera share blanket coordinates.
+      [eye, tgt] = lens;
+      const push = shot === SHOT.WIDE_COUNTER ? this.t * .5 : this.dialogue.age / HZ;
+      fov = lens[2] - .047 * smooth(push);
     }
-    else if (shot === SHOT.CLERK_CLOSE) { eye = [0.1, 2.75, -2.3]; tgt = [0.54, 2.55, 2.6]; fov = 0.8; }
-    else if (shot === SHOT.HAMSTER_REACT) { eye = [-0.55, 0.55, -1.7]; tgt = [0, 0.3, -0.1]; fov = 0.8; }
-    else { eye = [2.4, 1.92, -4.1]; tgt = [-0.16, 1.2, 0.6]; fov = 1.04; }
-    if (S.lastShot !== shot) { this.cam.snap = true; S.lastShot = shot; }
-    this.applyCam(eye, tgt, fov, shot === SHOT.CUSTOMIZE_ORBIT ? 1 : 0.2);
-    // The legacy renderer advances through clips in TALK order. Seed its
-    // per-renderer pose cache from the script, even on a direct campaign entry.
+    this.applyCam(eye, tgt, fov, 1);
     const D = this.dialogue;
     const slot = D.active ? [0, 1, -1, 2, 3][D.line.motion] : -1;
-    if (D.active) {
-      let pose = drawShop.clerks?.get(r);
-      if (!pose || this.ticks - pose.tick > 96 || pose.tick > this.ticks) {
-        drawShop(r, this.pack, t - 1 / 60, false, this.save, 1, false, S);
-        pose = drawShop.clerks.get(r);
-      }
-      pose.speaking = slot >= 0 && pose.current === slot;
-      pose.next = slot;
-      if (slot < 0) pose.current = -1;
-      pose.start = this.ticks - D.age;
-    }
-    r.clearGradient([58, 44, 40], [26, 20, 24]);
+    S.motion = slot;
+    S.motionAge = D.age;
+    S.look = [this.title.pitch, this.title.yaw, this.title.roll];
+    r.clear(0x53, 0x46, 0x3b);
     const room = this.pack.meshes[STAGES[0].mesh];
     r.drawMesh(room, { tex: this.pack.textures[room.tex], model: SHOP_ROOM, tint: [0.52, 0.52, 0.52] });
     const talking = slot >= 0;
     const pop = [.84,.82,.85,.94,1.06,1.14,1.16,1.12,1.06,1,.96,.95,.97,1,1.02,1.01];
-    const squash = S.revealType ? pop[S.revealTimer - (S.tab ? 67 : 55)] : undefined;
+    const squash = (S.revealType ? pop[S.revealTimer - (S.tab ? 67 : 55)] : undefined) ?? (1 + .028 * Math.sin(this.t * 3.65));
     drawShop(r, this.pack, t, talking, this.save, squash, S.menu === 'talk' && shot === SHOT.HAMSTER_REACT, S);
     r.postGain();
     // HUD
@@ -841,67 +1110,69 @@ export class Game {
       shopBand(r, 190, 13);
       SHOP_ROOT.forEach((label, i) => {
         const x = [34, 92, 180, 256][i], selected = i === S.cur;
-        if (selected) shopText(r, '>', x - 10, 201, C.GOLD);
-        shopText(r, label, x, selected ? 201 : 203, selected ? C.GOLD : C.CREAM);
+        if (selected) hudText(r, '>', x - 10, 201, C.GOLD);
+        hudText(r, label, x, selected ? 201 : 203, selected ? C.GOLD : C.CREAM);
       });
-      shopText(r, '[A/D] SELECT   [SPACE] OK', 85, 222, C.ICE);
+      hudText(r, '[A/D] SELECT   [SPACE] OK', 85, 222, C.ICE);
     } else if (S.menu === 'upgrade') this.hudUpgrades();
     else if (S.menu === 'customize') {
       if (S.revealType) return;
       const names = WARDROBE[S.tab], key = S.tab ? 'costume' : 'coat';
       const first = Math.max(0, Math.min(names.length - 5, S.item - 2));
       shopBand(r, 148, 23);
-      shopText(r, '[A/D]  ' + key.toUpperCase(), 32, 154, C.GOLD);
-      const balance = 'SEEDS: ' + this.save.seeds;
-      shopText(r, balance, 281 - r.textW(balance), 154, C.MINT);
+      hudText(r, '[A/D]  ' + key.toUpperCase(), 32, 154, C.GOLD);
+      const balance = String(this.save.seeds);
+      hudText(r, 'SEEDS:', 281 - r.textW(balance) - 42, 154, C.MINT);
+      hudText(r, balance, 281 - r.textW(balance), 154, C.CREAM);
       for (let i = first; i < first + 5; i++) {
         const y = 167 + (i-first)*11, own = this.save[key+'s'] & (1 << i), eq = this.save[key] === i;
-        if (i === S.item) shopText(r, '>', 22, y, C.GOLD);
-        shopText(r, names[i], 34, y, i === S.item ? C.GOLD : C.CREAM);
+        if (i === S.item) hudText(r, '>', 22, y, C.GOLD);
+        hudText(r, names[i], 34, y, i === S.item ? C.GOLD : C.CREAM);
         const status = eq ? 'EQUIPPED' : own ? 'OWNED' : i ? String(wardPrice(S.tab, i)) : 'FREE';
-        shopText(r, status, 281 - r.textW(status), y, eq ? C.MINT : own ? C.ICE : C.CREAM);
+        hudText(r, status, 281 - r.textW(status), y, eq ? C.MINT : own ? C.ICE : i === S.item ? C.GOLD : C.CREAM);
       }
-      shopText(r, '[W/S] SELECT   [SPACE] BUY/EQUIP   [ESC] BACK', 20, 226, C.ICE);
+      hudText(r, '[W/S] SELECT', 20, 226, C.ICE);
+      hudText(r, '[SPACE] BUY/EQUIP', 103, 226, C.GOLD);
+      hudText(r, '[ESC] BACK', 240, 226, C.ICE);
     } else if (S.menu === 'talk') this.hudTalk();
-    if (S.trans > 0) this.wipe(S.trans);
   }
 
   hudUpgrades() {
     const r = this.r, { seeds, skills } = this.save, cur = this.shop.upgrade;
     shopBand(r, 158, 29);
-    shopText(r, 'UPGRADES', 10, 15, C.CREAM);
+    hudText(r, 'UPGRADES', 10, 15, C.CREAM);
     const balance = 'SEEDS: ' + seeds;
-    shopText(r, balance, 310 - r.textW(balance), 15, C.GOLD);
+    hudText(r, balance, 310 - r.textW(balance), 15, C.GOLD);
     UPGRADES.forEach((skill, i) => {
       const y = 38 + i * 15, owned = skills & skill.bit, need = missingSkill(skill, skills);
-      if (i === cur) shopText(r, '>', 10, y, C.GOLD);
-      if (skill.req) shopText(r, '+', 22, y, C.ICE);
-      shopText(r, skill.name, skill.req ? 34 : 22, y, i === cur ? C.GOLD : [0xe8, 0xe6, 0xe5]);
-      if (!owned && need) shopText(r, 'REQ ' + need.short, 202, y, C.AMBER);
+      if (i === cur) hudText(r, '>', 10, y, C.GOLD);
+      if (skill.req) hudText(r, '+', 22, y, C.ICE);
+      hudText(r, skill.name, skill.req ? 34 : 22, y, i === cur ? C.GOLD : [0xe8, 0xe6, 0xe5]);
+      if (!owned && need) hudText(r, 'REQ ' + need.short, 202, y, C.AMBER);
       const status = owned ? 'OWNED' : String(skill.price);
       const color = owned ? C.MINT : need ? [0xd7, 0xb6, 0x78] : seeds >= skill.price ? C.GOLD : [0xed, 0x84, 0x7e];
-      shopText(r, status, 310 - r.textW(status), y, color);
+      hudText(r, status, 310 - r.textW(status), y, color);
     });
     const skill = UPGRADES[cur], owned = skills & skill.bit, need = missingSkill(skill, skills);
-    r.center(skill.cmd, 172, C.ICE, 2);
+    banner(r, skill.cmd, 168, C.ICE, 2);
     r.center(skill.effect, 194, C.CREAM);
     const hint = owned ? '[SPACE] OWNED' : need ? 'NEED ' + need.name : '[SPACE] UNLOCK';
-    shopText(r, '[W/S] SELECT', 22, 222, C.ICE);
-    shopText(r, hint, (W - r.textW(hint)) / 2, 222, owned ? C.MINT : need ? C.AMBER : C.GOLD);
-    shopText(r, '[ESC] BACK', 238, 222, C.ICE);
+    hudText(r, '[W/S] SELECT', 22, 222, C.ICE);
+    hudText(r, hint, (W - r.textW(hint)) / 2, 222, owned ? C.MINT : need ? C.AMBER : C.GOLD);
+    hudText(r, '[ESC] BACK', 238, 222, C.ICE);
   }
 
   hudTalk() {
     const r = this.r, D = this.dialogue;
     shopBand(r, 190, 23);
     const { speaker, mood, text } = D.line;
-    r.text(speaker.toUpperCase(), 16, 195, speaker === 'clerk' ? C.GOLD : C.MINT);
-    const shake = mood === 'shake', fixed = text.startsWith('...') ? 3 : 0;
+    hudText(r, speaker.toUpperCase(), 16, 195, speaker === 'clerk' ? C.GOLD : C.MINT);
+    const shake = mood === 'shake', fixed = i => i < 3 && text[i] === '.';
     const scale = text.length >= 24 ? 1 : 2;
-    r.text(D.text, 16, scale === 2 ? 210 : 213, C.CREAM, scale, {
-      jit: shake ? i => i < fixed ? 0 : HUD_JITTER[(i + (this.ticks >> 1)) & 15] : null,
+    hudText(r, D.text, 16, scale === 2 ? 210 : 213, C.CREAM, scale, {
+      jit: shake ? i => fixed(i) ? 0 : HUD_JITTER[(i + (this.ticks >> 1)) & 15] : null,
       wave: i => {
-        if (i < fixed) return 0;
+        if (fixed(i)) return 0;
         if (shake) return HUD_BURST[(5 * i + (this.ticks >> 1)) & 15];
         if (mood === 'wave') return HUD_WAVE[((this.ticks >> 1) - i * 3) & 31];
         if (mood === 'hop') return HUD_WAVE[(this.ticks - i * 3) & 31] >> 1;
@@ -918,13 +1189,17 @@ export class Game {
     }
   }
 
-  wipe(t) {
-    // diagonal shutter: blades close then open across the swap point (tick 17 of 33)
-    const r = this.r, cover = t < 0.5 ? t * 2 : (1 - t) * 2;
-    const band = 24;
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const d = ((x + y * 1.4) % band) / band;
-      if (d < cover) r.fb[y * W + x] = 0xff1b0f10;
+  wipe(t, exiting = false) {
+    if (t <= 0 || t >= 1) return;
+    const r = this.r, black = 0xff000000;
+    const half = roundEven(Math.abs(2 * t - 1) * 236) - 12;
+    if (half <= 0) { r.fb.fill(black); return; }
+    const left = r.rgb(0x87,0x63,0x3d), right = r.rgb(0xd7,0xb6,0x78);
+    for (let y = 0; y < H; y++) {
+      const row = y * W, center = W / 2 + (exiting ? -1 : 1) * ((H / 2 - y) >> 1);
+      const lo = row + center - half, hi = row + center + half;
+      if (lo > row) { r.fb.fill(black, row, lo - 1); r.fb[lo-1] = left; }
+      if (hi < row + W) { r.fb[hi] = right; r.fb.fill(black, hi + 1, row + W); }
     }
   }
 
@@ -942,16 +1217,114 @@ export class Game {
   }
 }
 
-const SHOP_ROOM = m4.mul(m4.trans(0, -2.82, 0), m4.scale(1.24 * 0.36, 2.28 * 0.36, 1.24 * 0.36));
+const SHOP_SHOTS = [
+  [[6.80,4.60,-10.10], [-.45,2.85,1.30], 1.07],
+  [[-1.80,6.16,-3.66], [1.22,6.96,6.40], .89],
+  [[-.41,.55,-1.55], [.04,.235,0], .87],
+  [[3.15,4.83,-3.08], [1.34,6.86,6.35], .92],
+];
 
-// Match hud_font.asm's single-pixel keyline against the moving shop background.
-function shopText(r, text, x, y, color, scale = 1) {
-  for (let i = 0; i < text.length; i++) {
-    const px = x + 6 * i * scale, ch = text[i];
-    r.glyph(ch, px - 1, y, C.INK, scale); r.glyph(ch, px + 1, y, C.INK, scale);
-    r.glyph(ch, px, y - 1, C.INK, scale); r.glyph(ch, px, y + 1, C.INK, scale);
+const SHOP_ROOM = m4.mul(m4.trans(0, -8.38, 0), m4.scale(1.24, 2.28, 1.24));
+
+// The three active r_direct rows. Each has eye and vertical FOV, sweep, target and view bank.
+const CUTS = {
+  charge: [[.64,1.14,-2.90,.94], [-1.28,-.42,.94,-.19], [0,.18,0,.076]],
+  axel: [[-1.15,4.25,-1.68,.98], [1.92,-1.92,.84,-.15], [0,.36,0,-.110]],
+  whip: [[-3.16,1.06,-1.88,.96], [5.94,.72,-.98,.12], [-.20,.29,.21,.218]],
+};
+
+function followView([x,y,z], surfaceY, tut) {
+  return { eye: [x * .08, y * .04 + 3.65, z * .04 - 7.25 - .34 * surfaceY],
+    tgt: [x * .18, y * .06 + (tut ? 1.30 : 1.35), z * .04 + (tut ? 2.70 : 3.10)] };
+}
+
+function dropPose(t, surfaceY) {
+  if (t < 3.05) {
+    const y = lerp(3.88, surfaceY, smooth((t - 2.7) / .35));
+    return { y, squash: .84, handY: y + .32, open: 0 };
   }
-  r.text(text, x, y, color, scale);
+  const u = clamp((t - 3.05) / .15, 0, 1), k = u * (1 - u), open = smooth(u);
+  return { y: surfaceY + .32 * k, squash: 1 - .18 * (1 - open) + .64 * k,
+    handY: lerp(surfaceY + .32, 4.2, smooth((t - 3.2) * 5)), open };
+}
+
+const RPM_BANDS = [[0,12,C.ICE], [12,36,C.MINT], [36,48,C.GOLD], [48,72,C.ORANGE], [72,95,C.CORAL]];
+const BAR_INK = [0x33,0x44,0x59];
+
+// shaders_fx.asm fx_impact pulses the edge in sync with the fur, keeping the center readable.
+function impactFlash(r, tick, flash) {
+  const strength = roundEven(192 * Math.min(1, flash)) >> (tick & 2);
+  for (let y = 0; y < H; y++) {
+    const row = Math.min(y, H - y - 1);
+    for (let x = 0; x < W; x += 4) {
+      const edge = Math.min(x, W - x - 4, row);
+      const a = strength >> (edge < 4 ? 0 : edge < 12 ? 2 : 4);
+      if (!a) continue;
+      const scale = 256 - a, start = y * W + x;
+      for (let i = start; i < start + 4; i++) {
+        const c = r.fb[i];
+        r.fb[i] = 0xff000000 | (((c & 0xff00ff) * scale >>> 8) & 0xff00ff) + a |
+          (((c & 0x00ff00) * scale >>> 8) & 0x00ff00);
+      }
+    }
+  }
+}
+
+// Match CVTSS2SI for even half-pixel ties.
+function roundEven(x) {
+  const n = Math.floor(x);
+  return x - n === .5 ? n + (n & 1) : Math.round(x);
+}
+
+function formatTime(seconds) {
+  const cs = Math.trunc(clamp(Math.fround(Math.fround(seconds) * 100), 0, 599999));
+  const pair = n => String(Math.trunc(n)).padStart(2, '0');
+  return pair(cs / 6000) + ':' + pair(cs / 100 % 60) + '.' + pair(cs % 100);
+}
+
+function hudNumber(r, value, width, right, y, color = C.CREAM) {
+  const digits = String(value).padStart(width, '0');
+  hudText(r, digits, right - r.textW(digits), y, color);
+}
+
+// HUD_BANNER places the text four pixels below its origin.
+function banner(r, label, top, color, scale = 1) {
+  r.center(label, top + 4, color, r.textW(label) > (W - 18) / 2 ? 1 : scale);
+}
+
+function hudCombo(r, s) {
+  const label = 'COMBO x' + Math.min(99, s.combo);
+  const width = r.textW(label, 2) + 2, x = 310 - width;
+  const y = 52 - Number(s.comboPop > 0) - Number(s.comboPop > .5);
+  const bar = y === 50 ? [255,245,205] : y === 51 ? [255,237,114] : [255,197,52];
+  const ink = y === 52 ? [255,245,205] : C.WHITE;
+  const fill = Math.round(width * clamp(s.comboTimer / 3.2, 0, 1));
+  const face = (dx, dy, color) => {
+    // The HUD's lowercase multiplier is two rows shorter than the font's capital X.
+    r.text(label, dx, dy, color, 2, { shadow: false, jit: i => i === 6 ? W : 0 });
+    for (let j = 0; j < 5; j++) for (const i of j === 2 ? [2] : [j, 4-j]) {
+      r.rect(dx + 72 + i * 2, dy + 4 + j * 2, 2, 2, color);
+    }
+  };
+  face(x + 3, y + 3, C.INK);
+  r.rect(x, y, fill, 18, bar);
+  face(x + 2, y + 2, ink);
+  const lit = r.rgb(...ink), covered = r.rgb(0x18,0x10,0x20);
+  for (let row = y; row < y + 18; row++) {
+    const start = row * W + x;
+    for (let i = start; i < start + fill; i++) if (r.fb[i] === lit) r.fb[i] = covered;
+  }
+}
+
+// hud_text_ui's single-pixel keyline over moving scenery.
+function hudText(r, text, x, y, color, scale = 1, opts) {
+  if (scale === 1) for (let i = 0; i < text.length; i++) {
+    const px = x + 6 * i + (opts?.jit?.(i) || 0), py = y + (opts?.wave?.(i) || 0);
+    const ch = text[i];
+    r.glyph(ch, px - 1, py, C.INK); r.glyph(ch, px + 1, py, C.INK);
+    r.glyph(ch, px, py - 1, C.INK); r.glyph(ch, px, py + 1, C.INK);
+  }
+  r.text(text, x, y, color, scale, opts);
 }
 
 // hud_band dims the live pixels to half or quarter light, preserving the scene.
@@ -969,55 +1342,123 @@ function shopBand(r, top, maxLevel) {
 }
 
 // ---------------- title hamster life (look-around, sniff, seed eating) ----------------
-function newTitle(rng) {
-  return { pitch: 0, yaw: 0, roll: 0, sniff: 0, from: [0, 0, 0], to: [0, 0, 0], turn: 0, turnTicks: 0, dwell: 30, idle: 0,
-    waitTicks: 280 + (rng.u32() % 176), eat: 0, eatTotal: 0, chew: 0, chewPhase: 0, tick: 0 };
+// gameplay.asm title_looks, look_holds and bite_trains, measured at 60 Hz.
+const LOOKS = [
+  [.03, .78, .04], [.12, .62, -.05], [.06, -.67, .06], [.01, -.40, -.03],
+  [.31, .45, .16], [.26, -.43, .13], [-.16, .52, -.04], [-.12, -.53, .12],
+];
+const HOLDS = [[18,2], [30,3], [24,2], [22,3], [24,2], [194,1], [74,0], [16,4], [50,5], [24,4], [26,6], [22,7], [12,6]];
+const BITES = [[9,8,9,9,8,9], [9,9,9,9,9,9], [9,10,9], [10,10,10], [8,8,8,8,8],
+  [17,17,17,17,17,17,17,17], [15,15,15,15], [14,14,14,14,14,14,14]];
+
+function randomTicks(rng, lo, hi) { return lo + Math.floor(rng.f() * (hi - lo + 1)); }
+
+function newTitle() {
+  return { pitch: 0, yaw: 0, roll: 0, sniff: 0, lookIndex: 0, from: [0,0,0], to: [0,0,0],
+    turn: 0, turnTicks: 0, dwell: 0, idle: 0, waitTicks: 0, eat: 0, eatTotal: 0, chew: 0,
+    chewMode: 0, chewLeft: 0, chewPhase: 0, regrip: 0, tick: 0 };
 }
-function stepTitleLife(T, rng, save, onEat) {
-  T.tick++; T.idle++;
-  // 6 Hz nose sniff while not eating
-  T.sniff = T.eat > 0 ? 0 : 0.025 * Math.sin(T.tick / 60 * TAU * 6) * (Math.sin(T.tick * 0.013) > 0 ? 1 : 0.2);
-  if (T.turn > 0) {
-    T.turn--;
-    const k = smooth(1 - T.turn / T.turnTicks);
-    T.pitch = lerp(T.from[0], T.to[0], k); T.yaw = lerp(T.from[1], T.to[1], k); T.roll = lerp(T.from[2], T.to[2], k);
-  } else if (T.dwell > 0) T.dwell--;
-  else {
-    // left / right / down glances with a hesitation, rarely straight at the camera
-    const looks = [[0.1, 0.55, 0.08], [0.1, -0.5, -0.08], [0.42, 0.15, 0], [0.32, -0.25, 0.05], [-0.05, 0.0, 0.0], [0.2, 0.7, 0.1]];
-    const L = looks[rng.u32() % looks.length];
-    T.from = [T.pitch, T.yaw, T.roll]; T.to = L.map(v => v * (0.8 + rng.f() * 0.4));
-    T.turnTicks = T.turn = 8 + (rng.u32() % 14); T.dwell = 40 + (rng.u32() % 120);
+
+function interruptMeal(T) {
+  if (T.eat) T.dwell = T.turn = 0;
+  T.eat = T.chew = T.regrip = T.idle = T.waitTicks = 0;
+}
+
+function stepTitleLook(T, rng) {
+  T.tick++;
+  if (!T.turn && !T.dwell && (!T.eat || T.eat === T.eatTotal)) {
+    if (T.eat) T.to = T.yaw < 0 ? [.19, -.38, .10] : [.19, .40, .04];
+    else {
+      const [dwell, index] = HOLDS[randomTicks(rng, 0, HOLDS.length - 1)];
+      T.dwell = dwell;
+      T.lookIndex = T.lookIndex === index ? index ^ 1 : index;
+      T.to = LOOKS[T.lookIndex];
+    }
+    T.from = [T.pitch, T.yaw, T.roll];
+    const first = T.turnTicks === 0;
+    T.turnTicks = randomTicks(rng, 8, 20);
+    if (first) { [T.pitch, T.yaw, T.roll] = T.to; return; }
+    T.turn = T.turnTicks;
   }
-  if (T.eat > 0) {
-    T.eat--;
-    T.chewPhase += 0.55 + 0.25 * Math.sin(T.tick * 0.05);  // irregular bite rhythm
-    T.chew = Math.max(0, Math.sin(T.chewPhase)) * (Math.sin(T.tick * 0.021) > -0.3 ? 1 : 0.1);
-    T.to = [0.38, 0.05, 0];
-    if (!T.eat) { T.chew = 0; T.waitTicks = 280 + (rng.u32() % 176); T.idle = 0; }
-  } else if (T.idle > T.waitTicks && save.seeds > 0) {
-    save.seeds--; T.eat = 110 + (rng.u32() % 204); T.idle = 0; onEat();
-    T.from = [T.pitch, T.yaw, T.roll]; T.to = [0.38, 0.05, 0]; T.turnTicks = T.turn = 12;
+  T.sniff = 0;
+  if (T.turn) {
+    const k = smooth(1 - --T.turn / T.turnTicks);
+    T.pitch = lerp(T.from[0], T.to[0], k);
+    T.yaw = lerp(T.from[1], T.to[1], k);
+    T.roll = lerp(T.from[2], T.to[2], k);
+  } else if (T.dwell) {
+    T.dwell--;
+    [T.pitch, T.yaw, T.roll] = T.to;
+    if (T.pitch < 0) {
+      T.sniff = .022 * Math.sin(T.dwell * Math.PI / 5);
+      T.pitch += T.sniff;
+      T.roll += .026 * Math.sin(T.dwell * Math.PI / 10);
+    }
+  } else {
+    T.pitch = T.to[0] - .14 * T.regrip;
+    T.yaw = T.to[1] + Math.sign(T.to[1]) * .18 * T.regrip;
+    T.roll = T.to[2] + .105 * T.regrip;
   }
+}
+
+function stepChew(T, rng) {
+  if (T.chewLeft === 0 || --T.chewLeft === 0) {
+    if (T.eat === T.eatTotal) T.train = null;
+    else if ((T.chewMode & 1) || T.bite === T.train.length) {
+      T.chewMode = (T.chewMode + 1) % 4;
+      T.train = null;
+    }
+    if (T.chewMode & 1) T.period = randomTicks(rng, 10, 18);
+    else {
+      if (!T.train) {
+        T.train = BITES[T.chewMode ? randomTicks(rng, 5, 7) : randomTicks(rng, 0, 4)];
+        T.bite = 0;
+      }
+      T.period = T.train[T.bite++];
+    }
+    T.chewLeft = T.period;
+  }
+  const pause = T.chewMode & 1;
+  const phase = Math.ceil(T.period / 2) - T.chewLeft;
+  T.regrip = pause ? Math.sin(Math.PI * T.chewLeft / T.period) : 0;
+  T.chewPhase = pause ? Math.PI : TAU * phase / T.period;
+  T.chew = (1 + Math.cos(T.chewPhase)) / 2;
+  return !pause && phase === 0;
 }
 
 function wardPrice(tab, id) {
   return id ? (tab ? id + 9 : (id + 8) >> 1) : 0;
 }
 
+// hud_stamp reads an indexed mask. 1 and 2 are the extrusion and keyline.
+const LOGO_SIZE = [512, 422, 338, 256];
+const LOGO_ZOOM = [0,-7,0,3,1,0,0,0,-2,-6,-14,-31], LOGO_KICK = [2,-1,0,1,0,0,0,0,0,0,0,0];
+const LOGO_TRAIL = [112,96,78,63,48,40,32,25,20,16,12,8];
+const rgb = color => [color >> 16, (color >> 8) & 255, color & 255];
+const LOGO_INK = [0,0x873345,0x381c30,0xfffdeb,0xfff5cd,0xffdf9a,0xffc06d,0xffed72,0xffc534,0xff9a29,0xff6536].map(rgb);
+const LOGO_GHOST = [0,0x6a2235,0xf48445,0x983845,0x86293b,0x742033,0x60192d,0xc14f28,0xad3923,0x942235,0x7d1427].map(rgb);
+const LOGO_FLASH = LOGO_INK.map(c => c.map(v => (v + 256) >> 1));
+
 function buildLogoMask() {
   const w = 152, h = 38, m = new Uint8Array(w * h);
-  const put = (str, x0, y0, s) => {
+  const put = (str, x0, y0, sx, base) => {
     for (let i = 0; i < str.length; i++) {
       const g = (str.charCodeAt(i) - 32) * 8;
-      for (let r = 0; r < 7; r++) for (let b = 0; b < 6; b++) if (HUD_FONT[g + r] & (0x80 >> b))
-        for (let yy = 0; yy < s; yy++) for (let xx = 0; xx < s; xx++) {
-          const x = x0 + (i * 6 + b) * s + xx, y = y0 + r * s + yy;
-          if (x >= 0 && y >= 0 && x < w && y < h) m[y * w + x] = 1;
-        }
+      for (let row = 0; row < 7; row++) for (let bit = 0; bit < 6; bit++) {
+        if (!(HUD_FONT[g + row] & (0x80 >> bit))) continue;
+        const shade = row >> 1;
+        const off = (y0 + 2 * row) * w + x0 + (i * 6 + bit) * sx - shade;
+        m.fill(base + shade, off, off + sx);
+        m.fill(base + shade, off + w, off + w + sx);
+      }
     }
   };
-  put('THE HAMSTER', 11, 0, 2);
-  put('DUMPSTER', 4, 16, 3);
+  put('THE HAMSTER', 13, 2, 2, 3);
+  put('DUMPSTER', 7, 19, 3, 7);
+  for (let i = w; i < (h - 1) * w; i++) {
+    if (m[i] >= 3) continue;
+    if (m[i-1] >= 3 || m[i+1] >= 3 || m[i-w] >= 3 || m[i+w] >= 3) m[i] = 2;
+    else if (m[i-2*w] >= 3 || m[i-3*w] >= 3) m[i] = 1;
+  }
   return m;
 }
