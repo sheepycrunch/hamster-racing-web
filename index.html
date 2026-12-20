@@ -8,17 +8,26 @@
   <meta property="og:title" content="THE HAMSTER DUMPSTER">
   <meta property="og:image" content="./preview.png">
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="styles.css">
-  <link rel="modulepreload" href="src/run_tile.js">
-  <link rel="modulepreload" href="src/guide.js">
-  <link rel="modulepreload" href="src/audio.js">
-  <link rel="modulepreload" href="src/font.js">
-  <script type="module" src="src/main.js"></script>
+  <link rel="stylesheet" href="styles.css?v=0a1f4c22">
+  <link rel="modulepreload" href="src/run_tile.js?v=0a1f4c22">
+  <link rel="modulepreload" href="src/guide.js?v=0a1f4c22">
+  <link rel="modulepreload" href="src/audio.js?v=0a1f4c22">
+  <link rel="modulepreload" href="src/font.js?v=0a1f4c22">
+  <link rel="modulepreload" id="entry" href="src/main.js?v=0a1f4c22">
+  <script type="module">
+    // A missing export can prevent main.js from executing at all.
+    import(document.getElementById('entry').href).catch(error => {
+      document.getElementById('start').hidden = true;
+      document.getElementById('loadError').hidden = false;
+      console.warn('Game module failed to load', error);
+    });
+  </script>
 </head>
 <body>
   <main id="drop" data-mode="pc">
     <canvas id="screen" width="320" height="240" tabindex="0" aria-label="THE HAMSTER DUMPSTER" hidden></canvas>
-    <section id="overlay" aria-label="THE HAMSTER DUMPSTER">
+    <section id="overlay" aria-labelledby="gameTitle">
+      <h1 id="gameTitle" class="sr-only">THE HAMSTER DUMPSTER</h1>
       <canvas id="guideArt" width="320" height="240" aria-hidden="true"></canvas>
       <button type="button" id="volDown" aria-label="음량 5% 낮추기">-</button>
       <input id="vol" type="range" min="0" max="100" step="1" value="0" autocomplete="off"
@@ -30,9 +39,12 @@
         <button type="button" data-mode-option="pc" aria-pressed="true">PC</button>
         <button type="button" data-mode-option="mobile" aria-pressed="false">MOBILE</button>
       </div>
-      <button id="start" type="button" disabled><span id="status">LOADING</span></button>
-      <p id="hint" role="alert" hidden></p>
-      <label id="fileBtn" hidden>HAMSTER.HPK 열기<input type="file" id="file" accept=".hpk"></label>
+      <button id="start" type="button" disabled><span id="status">LOADING 0%</span></button>
+      <div id="loadError" hidden>
+        <p id="hint" role="alert">게임 모듈을 불러오지 못했습니다.</p>
+        <a id="retry" href="">다시 시도</a>
+        <label id="fileBtn" hidden>HAMSTER.HPK 열기<input type="file" id="file" accept=".hpk"></label>
+      </div>
     </section>
 
     <div id="deck" hidden>

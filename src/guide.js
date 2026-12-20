@@ -1,8 +1,8 @@
-import { AudioEngine } from './audio.js';
-import { bootScreen } from './boot.js';
-import { drawVolume } from './deck.js';
-import { detectInputMode } from './mobile_controls.js';
-import { bindVolumeInput } from './volume_input.js';
+import { AudioEngine } from './audio.js?v=0a1f4c22';
+import { bootScreen } from './boot.js?v=0a1f4c22';
+import { drawVolume } from './deck.js?v=0a1f4c22';
+import { detectInputMode } from './mobile_controls.js?v=0a1f4c22';
+import { bindVolumeInput } from './volume_input.js?v=0a1f4c22';
 
 const $ = id => document.getElementById(id);
 
@@ -13,9 +13,15 @@ export function createSoundCheck(pack) {
   let started = false;
   return {
     audio,
+    unlock() {
+      audio.unlock();
+      if (!started && audio.masterGain) audio.startPreview();
+    },
     change(percent) {
       const level = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
-      if (level) audio.unlock();
+      // A native range input can be the first interaction. Once a device
+      // exists, retry on activation only, never on every drag sample.
+      if (level && !audio.ctx) audio.unlock();
       audio.setMasterGain((level / 100) ** 2);
       if (audio.muted) audio.setMuted(false);
       if (!started && level) audio.startPreview();
@@ -62,9 +68,9 @@ export function initGuide(check, canvas) {
   const idle = indicator.textContent;
   function updateIndicator() {
     if ($('overlay').hidden) return;
-    const message = !audio.masterGain ? idle : audio.preview && audio.ready ?
+    const message = !audio.masterGain || audio.muted ? idle : audio.preview && audio.ready ?
       (audio.preview.kind === 'title' ? 'Low Beam v2 반복 재생 중' : '테스트음 반복 재생 중') :
-      '소리가 들리지 않으면 음량을 다시 조절하세요.';
+      audio.resuming ? '오디오를 시작하는 중입니다.' : '소리가 들리지 않으면 음량을 다시 조절하세요.';
     if (indicator.textContent !== message) indicator.textContent = message;
     screen.draw();
   }
@@ -87,11 +93,11 @@ export function initGuide(check, canvas) {
     drawVolume();
   }
   function unlock() {
-    if (!audio.ready) audio.unlock();
-    if (!$('overlay').hidden && audio.masterGain) audio.startPreview();
-    if (audio.ctx) audio.ctx.addEventListener('statechange', updateIndicator);
+    check.unlock();
+    updateIndicator();
   }
 
+  audio.onStateChange = updateIndicator;
   initMode(screen.draw);
   showVolume(0);
   for (const slider of [guide, game]) {

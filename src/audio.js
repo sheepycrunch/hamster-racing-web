@@ -327,7 +327,8 @@ export class AudioEngine {
     this.pack = pack;
     this.mixer = pack ? new PcmMixer(pack) : null;
     this.ctx = null;
-    this.resuming = false;
+    this.resumeAttempt = null;
+    this.onStateChange = null;
     this.previewRequested = false;
     this.volume = 1;
     this.muted = false;
@@ -344,6 +345,7 @@ export class AudioEngine {
   }
 
   get ready() { return this.ctx?.state === 'running'; }
+  get resuming() { return this.resumeAttempt !== null; }
   get masterGain() { return this.volume; }
 
   attachPack(pack) {
@@ -356,15 +358,30 @@ export class AudioEngine {
     return true;
   }
 
+  // The state event can precede the resume promise, arrive twice or never fire.
+  // Publish running only after the requested loop is available to the guide.
+  syncDevice(settled = false) {
+    const state = this.ctx.state;
+    if (!settled && state === this.deviceState) return;
+    this.deviceState = state;
+    if (this.ready || state === 'closed') {
+      this.resumeAttempt = null;
+      if (!this.ready) this.stopPreview();
+      else if (this.previewRequested) this.startPreview();
+    }
+    this.onStateChange?.();
+  }
+
   unlock() {
     if (!this.ctx) {
       const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
       if (!AC) return false;
-      try { this.ctx = new AC({ sampleRate: AUDIO_RATE }); }
-      catch {
-        try { this.ctx = new AC(); } // buffers are still tagged 22050 Hz
-        catch { return false; }
-      }
+      try { this.ctx = new AC(); }
+      catch { return false; }
+      this.deviceState = this.ctx.state;
+      const changed = () => this.syncDevice();
+      if (this.ctx.addEventListener) this.ctx.addEventListener('statechange', changed);
+      else this.ctx.onstatechange = changed;
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : this.masterGain;
       this.master.connect(this.ctx.destination);
@@ -372,28 +389,26 @@ export class AudioEngine {
       this.prime = true;
       this.half = 0;
     }
-    if (this.ready) return true;
-    if (this.ctx.state === 'closed') {
-      this.stopPreview();
-      return false;
+    if (this.ready || this.ctx.state === 'closed') {
+      this.syncDevice();
+      return this.ready;
     }
-    if (this.resuming) return true;
-    const finish = () => {
-      this.resuming = false;
-      if (!this.ready) this.stopPreview();
-      else if (this.previewRequested) this.startPreview();
-      this.previewRequested = false;
+    // Each activation gets a chance, even if pointerdown is still pending.
+    // Only the newest attempt may fail. A running device wins in either order.
+    this.deviceState = this.ctx.state;
+    const attempt = this.resumeAttempt = {};
+    const finish = accepted => {
+      if (!this.resuming || (attempt !== this.resumeAttempt && !this.ready)) return;
+      this.resumeAttempt = null;
+      if (!accepted && !this.ready) this.stopPreview();
+      this.syncDevice(true);
     };
     let pending;
     try { pending = this.ctx.resume(); }
-    catch { this.stopPreview(); return false; }
-    if (!pending) {
-      finish();
-      return this.ready;
-    }
-    this.resuming = true;
-    pending.then(finish, finish);
-    return true;
+    catch { finish(false); return this.ready; }
+    if (pending) pending.then(() => finish(true), () => finish(false));
+    else finish(this.ready);
+    return this.ready || this.resuming;
   }
 
   setMasterGain(linear) {
@@ -414,9 +429,10 @@ export class AudioEngine {
     const ctx = this.ctx;
     if (!ctx || ctx.state === 'closed' || this.muted || !this.masterGain) return false;
     if (!this.ready && !this.preview) {
-      this.previewRequested = this.resuming;
+      if (this.resuming) this.previewRequested = true;
       return this.previewRequested;
     }
+    this.previewRequested = false;
     if (this.preview && this.previewBuffer) return true;
     this.previewBuffer ??= this.pack ? titlePreview(ctx, this.pack.sfx[SFX.BGM_TITLE]) : chimePreview(ctx);
     if (!this.previewBuffer) {
@@ -448,6 +464,9 @@ export class AudioEngine {
     fadeTo(envelope.gain, 1, start);
     source.start(start);
     this.preview = { source, envelope, start, kind: this.pack ? 'title' : 'chime' };
+    // A drag can observe the running clock before either device notification.
+    // Retire the outstanding attempt before it can tear down this new loop.
+    if (this.ready && this.resuming) this.syncDevice();
     return true;
   }
 

@@ -1,14 +1,14 @@
 // Inspectable JS state machine for component tests. main.js, preview.mjs
 // and the comparison tools use the shared ASM implementation in runtime.js.
-import { W, H, m4, lerp } from './renderer.js';
-import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, clamp, smooth, trackPoint, trackSurface, rankFor, Rng, TAU } from './sim.js';
-import { currentStorage, loadSave, SAVE_KEY } from './save.js';
-import { Dialogue, SHOT } from './dialogue.js';
-import { STORY } from './story_data.js';
-import { SFX } from './audio.js';
-import { buildLogoMask, LOGO_INK } from './font.js';
+import { W, H, m4, lerp } from './renderer.js?v=0a1f4c22';
+import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, clamp, smooth, trackPoint, trackSurface, rankFor, Rng, TAU } from './sim.js?v=0a1f4c22';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=0a1f4c22';
+import { Dialogue, SHOT } from './dialogue.js?v=0a1f4c22';
+import { STORY } from './story_data.js?v=0a1f4c22';
+import { SFX } from './audio.js?v=0a1f4c22';
+import { buildLogoMask, LOGO_INK } from './font.js?v=0a1f4c22';
 import { STAGES, TUTORIAL_STAGE, WARDROBE, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
-  hamsterRig, hamsterModel, drawHamster, drawGameOver, TEX } from './scene.js';
+  hamsterRig, hamsterModel, drawHamster, drawGameOver, TEX } from './scene.js?v=0a1f4c22';
 
 const C = { INK: [0x10, 0x0f, 0x1b], CREAM: [0xff, 0xf4, 0xd1], MINT: [0x67, 0xff, 0xac], GOLD: [0xff, 0xdb, 0x56],
   AMBER: [0xff, 0xb7, 0x69],

@@ -1,26 +1,28 @@
 // Boot the controls first. Neither the engine module nor the pack gates sound check.
-import { parseHpk, TOTAL_ASSETS } from './hpk.js';
-import { initGuide, createSoundCheck } from './guide.js';
-import { bindTouchControls } from './mobile_controls.js';
-import { drawKey, layoutDeck } from './deck.js';
+import { parseHpk, TOTAL_ASSETS } from './hpk.js?v=0a1f4c22';
+import { initGuide, createSoundCheck } from './guide.js?v=0a1f4c22';
+import { bindTouchControls } from './mobile_controls.js?v=0a1f4c22';
+import { drawKey, layoutDeck } from './deck.js?v=0a1f4c22';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen'), ctx2d = canvas.getContext('2d', { alpha: false });
 const drop = $('drop'), overlay = $('overlay'), start = $('start'), status = $('status');
 const check = createSoundCheck();
 const guide = initGuide(check, canvas);
-const runtime = import('./runtime.js');
 const image = ctx2d.createImageData(canvas.width, canvas.height);
 const pixels = new Uint32Array(image.data.buffer);
 const query = new URLSearchParams(location.search);
 
 // Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
-const packs = ['./hamster.hpk', '../assets/export/hamster.hpk'];
-if (/^\/web\/(?:index\.html)?$/.test(location.pathname)) packs.reverse();
+const repo = /^\/web\/(?:index\.html)?$/.test(location.pathname);
+const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=0a1f4c22');
+const EXPECTED_HPK_BYTES = 14720672; // Refreshed from the actual pack by build_web_site.py.
 
-async function readWithProgress(res) {
-  const total = Number(res.headers.get('content-length'));
-  if (!res.body?.getReader || !total) return res.arrayBuffer();
+async function readWithProgress(res, signal) {
+  // Fetch exposes decoded chunks. Content-Length can describe compressed bytes
+  // even when the page cannot see Content-Encoding (e.g. a cross-origin pack).
+  const total = Math.max(EXPECTED_HPK_BYTES, Number(res.headers.get('content-length')) || 0);
+  if (!res.body?.getReader) return res.arrayBuffer();
   const reader = res.body.getReader(), chunks = [];
   let loaded = 0;
   for (;;) {
@@ -28,26 +30,23 @@ async function readWithProgress(res) {
     if (done) break;
     chunks.push(value);
     loaded += value.byteLength;
-    if (!preparing) guide.loading(Math.min(100, Math.round(100 * loaded / total)));
+    if (!signal.aborted) guide.loading(Math.min(99, Math.floor(100 * loaded / total)));
   }
   return new Blob(chunks).arrayBuffer();
 }
 
-async function fetchPack() {
-  for (const url of [query.get('hpk'), ...packs].filter(Boolean)) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return { buf: await readWithProgress(res), url };
-    } catch { /* Try the next location, then offer the local file picker. */ }
-  }
-  return null;
+async function fetchPack(signal) {
+  const res = await fetch(packURL, { signal });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return readWithProgress(res, signal);
 }
 
-function loadError(message, picker = true) {
+function loadError(message, error, picker) {
   start.hidden = true;
-  $('hint').hidden = false;
   $('hint').textContent = message;
+  $('loadError').hidden = false;
   $('fileBtn').hidden = !picker;
+  console.warn(message, error);
   guide.draw();
 }
 
@@ -176,42 +175,71 @@ function loop(game) {
   requestAnimationFrame(frame);
 }
 
-let preparing = false;
-async function prepare(buf, label) {
-  if (preparing) return;
-  preparing = true;
-  try {
+let activeLoad;
+async function prepare(file) {
+  if (!start.disabled) return;
+  // A local drop supersedes an in-flight download, including its progress
+  // callbacks and any pending module or WebAssembly initialization.
+  activeLoad?.abort();
+  const controller = activeLoad = new AbortController();
+  const { signal } = controller;
+  $('loadError').hidden = true;
+  start.hidden = false;
+  guide.loading(0);
+  let message = file ? '파일을 읽지 못했습니다.' : 'HAMSTER.HPK 다운로드에 실패했습니다.';
+  let picker = true;
+
+  async function readPack() {
+    const buf = file ? await file.arrayBuffer() : await fetchPack(signal);
+    if (signal.aborted) return;
+    guide.loading(null);
+    message = '올바른 HAMSTER.HPK 파일이 아닙니다.';
     const pack = parseHpk(buf);
     if (pack.loaded !== TOTAL_ASSETS) throw new Error(pack.errors[0] || 'Incomplete HPAK');
+    return pack;
+  }
+
+  try {
+    // Observe both rejections immediately, even if the other request is slow.
+    const [pack, { createGame }] = await Promise.all([
+      readPack(),
+      import('./runtime.js?v=0a1f4c22').catch(error => {
+        message = '게임 모듈을 불러오지 못했습니다.';
+        picker = false;
+        throw error;
+      }),
+    ]);
+    if (signal.aborted) return;
+    message = '게임을 초기화하지 못했습니다.';
+    picker = false;
+    const game = await createGame(pack, check.audio);
+    if (signal.aborted) return;
     check.audio.attachPack(pack);
     guide.updateIndicator();
-    const { createGame } = await runtime;
-    const game = await createGame(pack, check.audio);
     wireInput(game);
     globalThis.__hamster = { game, raster: game.r, audio: check.audio, pack };
-    console.info('HPAK ' + label + ': ' + pack.loaded + '/' + TOTAL_ASSETS + ' assets');
-    $('fileBtn').hidden = $('hint').hidden = true;
+    console.info('HPAK ' + (file?.name || packURL) + ': ' + pack.loaded + '/' + TOTAL_ASSETS + ' assets');
     status.textContent = 'START';
-    start.disabled = start.hidden = false;
+    start.disabled = false;
     guide.draw();
   } catch (e) {
-    preparing = false;
+    if (signal.aborted) return;
+    controller.abort();
     if (!globalThis.WebAssembly || e instanceof WebAssembly.CompileError) {
-      loadError('WebAssembly SIMD를 지원하는 브라우저에서 열어 주세요.', false);
-    } else loadError('LOAD ERROR: ' + e.message);
+      loadError('WebAssembly SIMD를 지원하는 브라우저에서 열어 주세요.', e, false);
+    } else loadError(message, e, picker);
   }
 }
 
-async function openLocal(file) {
-  if (file && !preparing) await prepare(await file.arrayBuffer(), file.name);
-}
 drop.addEventListener('dragover', e => e.preventDefault());
 drop.addEventListener('drop', e => {
   e.preventDefault();
-  openLocal(e.dataTransfer.files[0]);
+  if (e.dataTransfer.files.length) prepare(e.dataTransfer.files[0]);
 });
-$('file').addEventListener('change', e => openLocal(e.target.files[0]));
+$('file').addEventListener('change', e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (file) prepare(file);
+});
 
-const got = await fetchPack();
-if (got) await prepare(got.buf, got.url);
-else if (!preparing) loadError('HAMSTER.HPK 파일을 끌어 놓거나 직접 열어 주세요.');
+prepare();

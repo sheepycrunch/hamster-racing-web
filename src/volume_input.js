@@ -25,16 +25,21 @@ export function bindVolumeInput(slider, minus, plus, unlock) {
   for (const type of ['touchstart', 'touchmove']) {
     slider.addEventListener(type, event => event.preventDefault(), { passive: false });
   }
+  // A cancelled touchstart can suppress click. Keep both activation paths
+  // independent of the drag and of whether the value actually changed.
+  for (const type of ['touchend', 'click']) {
+    slider.addEventListener(type, () => { if (!slider.disabled) unlock(); });
+  }
   slider.addEventListener('pointerdown', event => {
     if (event.button !== 0 || slider.disabled) return;
     event.preventDefault();
     if (pointerId !== null) return;
+    unlock();
     try { slider.setPointerCapture(event.pointerId); }
     catch { return; } // The pointer is no longer active.
     pointerId = event.pointerId;
     initial = slider.valueAsNumber;
     slider.focus({ preventScroll: true });
-    unlock();
     track(event);
   });
   slider.addEventListener('pointermove', event => {
@@ -44,11 +49,11 @@ export function bindVolumeInput(slider, minus, plus, unlock) {
   });
 
   function finish(event) {
+    if (event.type === 'pointerup' && !slider.disabled && event.button === 0 &&
+        (pointerId === null || event.pointerId === pointerId)) unlock();
     if (event.pointerId !== pointerId) return;
     if (event.type === 'pointerup') {
       event.preventDefault();
-      // Touch and pen can grant audio activation only on release.
-      if (event.pointerType !== 'mouse') unlock();
       track(event);
     }
     pointerId = null;
