@@ -19,6 +19,8 @@ export function loadSave(store) {
   const save = {
     ...data, stage: uint(data.stage, 7), unlocked: uint(data.unlocked, 7),
     tutDone: data.tutDone === true || data.tutDone === 1,
+    kidnapSeen: data.kidnapSeen === true || data.kidnapSeen === 1,
+    lang: data.lang === 1 ? 1 : 0,
     seeds: uint(data.seeds, 0xffffffff), best: uint(data.best, 0xffffffff),
     skills: data.skills & 255, owned: data.owned & 7, equip: data.equip & data.owned & 7,
   };

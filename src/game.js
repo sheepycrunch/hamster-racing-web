@@ -4,6 +4,7 @@ import { W, H, m4, lerp } from './renderer.js';
 import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, clamp, smooth, trackPoint, trackSurface, rankFor, Rng, TAU } from './sim.js';
 import { currentStorage, loadSave, SAVE_KEY } from './save.js';
 import { Dialogue, SHOT } from './dialogue.js';
+import { STORY } from './story_data.js';
 import { SFX } from './audio.js';
 import { buildLogoMask, LOGO_INK } from './font.js';
 import { STAGES, TUTORIAL_STAGE, WARDROBE, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
@@ -90,7 +91,7 @@ export class Game {
         this.reply = this.emitSfx(SFX.SQUEAK, 1510 / 4096, pip ? 73562 / 65536 : 1);
       },
       onRest: () => this.stopDialogue(),
-    });
+    }, STORY); // English reference renderer. The browser uses the bilingual Wasm HUD.
     this.logoMask = buildLogoMask();
     this.enter(STATE.LEGEND);
   }
@@ -484,7 +485,7 @@ export class Game {
 
   tickClear(inp, dt) {
     if (inp.edge.has('R')) this.restart();
-    else if (inp.edge.has('SPACE') && this.st >= HZ) this.beginWipe('stage_' + this.save.stage);
+    else if (inp.edge.has('SPACE') && this.st >= HZ) this.beginWipe('stage_' + (this.save.stage + 1));
     else this.victoryLap(dt);
   }
 
@@ -509,7 +510,7 @@ export class Game {
     if (this.shop) { this.shop.menu = 'root'; this.shop.trans = 0; }
     if (scene === 'shop_talk') return;
     if (scene === 'boss_clear') { this.enter(STATE.TITLE); return; }
-    if (scene === 'stage_' + (STAGES.length - 1)) { this.enter(STATE.BOSS); return; }
+    if (scene === 'stage_' + STAGES.length) { this.enter(STATE.BOSS); return; }
     this.save.stage = Math.min(this.save.stage + 1, STAGES.length - 1);
     this.persist();
     this.enter(STATE.SHOP);
@@ -1083,7 +1084,7 @@ export class Game {
       tgt = [0,.20+(booth ? .51 : .15)*pull,0];
       fov = 1.10;
     } else {
-      const motion = this.dialogue.line.motion;
+      const motion = this.dialogue.active ? this.dialogue.line.motion : 2;
       const reply = shot === SHOT.CLERK_CLOSE && (motion === 1 || motion === 4);
       const lens = SHOP_SHOTS[reply ? 3 : shot];
       // Clerk, counter and camera share blanket coordinates.

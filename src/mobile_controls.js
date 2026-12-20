@@ -16,13 +16,12 @@ function padDirection(x, y) {
   return y < 0 ? 'W' : 'S';
 }
 
-export function bindTouchControls(root, input) {
+export function bindTouchControls(root, input, redraw = () => {}) {
   const pad = root.querySelector('[data-pad]');
   const directions = new Map(Array.from(pad.querySelectorAll('[data-dir]'), el => [el.dataset.dir, el]));
   const pointers = new Map();
 
-  // Each contact is its own Controls source. The pad's D and the D button
-  // share a logical key but have independent pressed indicators.
+  // Each contact is independent, even when two fingers hold the same key.
   function select(contact, next) {
     const prev = contact.pressed;
     if (prev === next) return;
@@ -32,9 +31,10 @@ export function bindTouchControls(root, input) {
       if (![...pointers.values()].some(p => p.pressed === prev)) prev.classList.remove('pressed');
     }
     if (next) {
-      input.down(next.dataset.dir ?? next.dataset.key, contact);
+      input.down(next.dataset.dir ?? next.dataset.key, contact, contact.control === pad);
       next.classList.add('pressed');
     }
+    redraw(contact.control);
   }
 
   function track(contact, event) {
@@ -44,10 +44,7 @@ export function bindTouchControls(root, input) {
       const x = (point.clientX - left) / width;
       const y = (point.clientY - top) / height;
       if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return null;
-      if (control !== pad) {
-        const round = control.dataset.key === 'SPACE' || control.dataset.key === 'D';
-        return round && Math.hypot(x - .5, y - .5) > .5 ? null : control;
-      }
+      if (control !== pad) return control;
       return directions.get(padDirection(x - 0.5, y - 0.5)) ?? null;
     }
     // A fast sweep can cross several sectors in one browser dispatch.

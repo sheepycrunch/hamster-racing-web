@@ -1,14 +1,16 @@
-// Load the pack eagerly. The first frame and its audio wait for START GAME.
+// Boot the controls first. Neither the engine module nor the pack gates sound check.
 import { parseHpk, TOTAL_ASSETS } from './hpk.js';
-import { abi } from './core.js';
-import { createGame } from './runtime.js';
-import { initGuide, createSoundCheck, bindVolume } from './guide.js';
+import { initGuide, createSoundCheck } from './guide.js';
 import { bindTouchControls } from './mobile_controls.js';
+import { drawKey, layoutDeck } from './deck.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen'), ctx2d = canvas.getContext('2d', { alpha: false });
 const drop = $('drop'), overlay = $('overlay'), start = $('start'), status = $('status');
-const image = ctx2d.createImageData(abi.FB_WIDTH, abi.FB_HEIGHT);
+const check = createSoundCheck();
+const guide = initGuide(check, canvas);
+const runtime = import('./runtime.js');
+const image = ctx2d.createImageData(canvas.width, canvas.height);
 const pixels = new Uint32Array(image.data.buffer);
 const query = new URLSearchParams(location.search);
 
@@ -26,11 +28,7 @@ async function readWithProgress(res) {
     if (done) break;
     chunks.push(value);
     loaded += value.byteLength;
-    const pct = Math.min(100, Math.round(loaded / total)) + '%';
-    if (!preparing) {
-      start.style.setProperty('--loading', pct);
-      status.textContent = 'LOADING HPAK... ' + pct;
-    }
+    if (!preparing) guide.loading(Math.min(100, Math.round(100 * loaded / total)));
   }
   return new Blob(chunks).arrayBuffer();
 }
@@ -50,6 +48,7 @@ function loadError(message, picker = true) {
   $('hint').hidden = false;
   $('hint').textContent = message;
   $('fileBtn').hidden = !picker;
+  guide.draw();
 }
 
 const root = document.documentElement;
@@ -70,17 +69,19 @@ function syncFullscreen() {
   const full = !!fullscreen(), button = $('fsBtn');
   button.hidden = full ? !exitFull : !requestFull;
   button.classList.toggle('full', full);
+  button.setAttribute('aria-pressed', String(full));
   button.title = full ? '전체화면 나가기' : '전체화면';
   button.setAttribute('aria-label', button.title);
+  drawKey(button);
 }
 
 const KEYMAP = { KeyD: 'D', ArrowRight: 'D', KeyA: 'A', ArrowLeft: 'A', KeyW: 'W', ArrowUp: 'W', KeyS: 'S',
   ArrowDown: 'S', Space: 'SPACE', Enter: 'SPACE', NumpadEnter: 'SPACE', KeyR: 'R', KeyC: 'C', Escape: 'ESC' };
 
-function wireInput(game, check) {
+function wireInput(game) {
   const { audio } = check, { input } = game;
-  const closeVolume = bindVolume(check, canvas);
-  const touch = bindTouchControls($('mobileControls'), input);
+  const { closeVolume } = guide;
+  const touch = bindTouchControls($('mobileControls'), input, drawKey);
   function clear() {
     touch.clear();
     input.clear();
@@ -93,6 +94,11 @@ function wireInput(game, check) {
     overlay.hidden = true;
     canvas.hidden = $('deck').hidden = false;
     syncFullscreen();
+    layoutDeck();
+    new ResizeObserver(() => {
+      touch.clear();
+      layoutDeck();
+    }).observe(drop);
     canvas.focus({ preventScroll: true });
     // Even debug scenes require confirmation. A query must never bypass sound check.
     if (query.get('scene')) game.debugEnter(query.get('scene'));
@@ -127,12 +133,8 @@ function wireInput(game, check) {
   window.addEventListener('keyup', e => input.up(e.code));
   window.addEventListener('blur', clear);
   window.addEventListener('pagehide', clear);
-  window.addEventListener('resize', () => touch.clear());
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      clear();
-      audio.stopPreview();
-    } else if (!overlay.hidden && audio.masterGain) audio.startPreview();
+    if (document.hidden) clear();
   });
   for (const event of ['fullscreenchange', 'webkitfullscreenchange']) {
     document.addEventListener(event, () => {
@@ -181,14 +183,17 @@ async function prepare(buf, label) {
   try {
     const pack = parseHpk(buf);
     if (pack.loaded !== TOTAL_ASSETS) throw new Error(pack.errors[0] || 'Incomplete HPAK');
-    const check = createSoundCheck(pack);
+    check.audio.attachPack(pack);
+    guide.updateIndicator();
+    const { createGame } = await runtime;
     const game = await createGame(pack, check.audio);
-    wireInput(game, check);
+    wireInput(game);
     globalThis.__hamster = { game, raster: game.r, audio: check.audio, pack };
     console.info('HPAK ' + label + ': ' + pack.loaded + '/' + TOTAL_ASSETS + ' assets');
     $('fileBtn').hidden = $('hint').hidden = true;
-    status.textContent = 'START GAME';
+    status.textContent = 'START';
     start.disabled = start.hidden = false;
+    guide.draw();
   } catch (e) {
     preparing = false;
     if (!globalThis.WebAssembly || e instanceof WebAssembly.CompileError) {
@@ -197,7 +202,6 @@ async function prepare(buf, label) {
   }
 }
 
-initGuide();
 async function openLocal(file) {
   if (file && !preparing) await prepare(await file.arrayBuffer(), file.name);
 }

@@ -1,17 +1,32 @@
-import { STORY } from './story_data.js';
+import { STORY_KR, JOKES } from './story_data.js';
 
 export const SHOT = { WIDE_COUNTER: 0, CLERK_CLOSE: 1, HAMSTER_REACT: 2, CUSTOMIZE_ORBIT: 3 };
-export const SHOP_DIALOG = STORY.shop_talk;
 
-/** One (delay ticks, cue) pair per visible byte. H lets a vowel ring, R closes it. */
+/** One (delay ticks, cue) pair per glyph. H lets a vowel ring, R closes it. */
 export class Dialogue {
-  constructor(hooks = {}) { this.hooks = hooks; this.reset(); }
+  constructor(hooks = {}, score = STORY_KR) {
+    this.hooks = hooks;
+    this.score = score;
+    this.previous = null;
+    this.reset();
+  }
   reset() {
+    this.lines = null;
     this.scene = 'shop_talk'; this.idx = 0; this.active = false; this.chars = 0;
     this.done = false; this.wait = 0; this.bob = 0; this.shot = SHOT.WIDE_COUNTER;
   }
-  start(scene = 'shop_talk') { this.scene = scene; this.active = true; this._line(0); }
-  get line() { return STORY[this.scene][this.idx]; }
+  start(scene = 'shop_talk', lines = this.score[scene]) {
+    if (scene === 'shop_talk' && !lines) {
+      const choices = JOKES.filter(name => name !== this.previous);
+      this.previous = choices[Math.floor(Math.random() * choices.length)];
+      lines = this.score[this.previous];
+    }
+    this.lines = lines;
+    this.scene = scene;
+    this.active = true;
+    this._line(0);
+  }
+  get line() { return this.lines?.[this.idx]; }
   get text() { return this.active ? this.line.text.slice(0, this.chars) : ''; }
   _line(i) {
     this.idx = i; this.chars = 0; this.done = false; this.wait = 0; this.bob = 0;
@@ -25,7 +40,7 @@ export class Dialogue {
     this.age++;
     if (advance) {
       if (!this.done) { this._complete(); return true; }       // first press: reveal the full line
-      if (this.idx + 1 >= STORY[this.scene].length) { this.active = false; this.hooks.onRest?.(); return false; }
+      if (this.idx + 1 >= this.lines.length) { this.active = false; this.hooks.onRest?.(); return false; }
       this._line(this.idx + 1);
       return true;
     }

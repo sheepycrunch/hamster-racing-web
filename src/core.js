@@ -52,6 +52,11 @@ class Core {
     if (snapshot.length !== this.state.length) throw new Error('GameState ABI mismatch');
     this.state.set(snapshot);
     this.bindPointers();
+    this.view.setBigUint64(abi.GS_DIALOG_TEXT, 0n, true);
+    if (this.u32(abi.GS_STATE) === abi.STATE_SHOP && this.u32(abi.GS_SHOP_MENU) === abi.SHOP_MENU_TALK) {
+      this.api.story_bind();
+      if (!this.u32(abi.GS_DIALOG_TEXT)) throw new Error('Invalid dialogue snapshot');
+    }
   }
 
   u32(offset) { return this.view.getUint32(offset, true); }

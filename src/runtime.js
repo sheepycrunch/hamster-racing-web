@@ -11,6 +11,7 @@ const fields = Object.entries({
   coat: A.GS_EQUIP_COAT, costume: A.GS_EQUIP_COSTUME,
   skills: A.GS_OWNED_SKILLS, stage: A.GS_STAGE_ID,
   unlocked: A.GS_UNLOCKED_STAGES, tutDone: A.GS_TUT_COMPLETED,
+  lang: A.GS_LANG, kidnapSeen: A.GS_KIDNAP_SEEN,
 });
 
 // Track physical keys separately. Releasing Right while holding D must
@@ -18,6 +19,7 @@ const fields = Object.entries({
 export class Controls {
   constructor() {
     this.sources = new Map();
+    this.padPresses = [];
     this.held = this.edge = this.rel = 0;
     this.activity = false;
   }
@@ -30,8 +32,12 @@ export class Controls {
     this.held = next;
   }
 
-  down(k, source = k) {
+  down(k, source = k, fromPad = false) {
+    // main.js forwards the physical code even for keys outside its control map.
+    if (source === 'KeyL') k = 'L';
     if (!this.sources.has(source)) {
+      const bit = A['KEY_' + k];
+      if (fromPad && !(this.held & bit)) this.padPresses.push(bit);
       this.sources.set(source, k);
       this.activity = true;
       this.fold();
@@ -39,18 +45,34 @@ export class Controls {
   }
 
   up(source) { this.sources.delete(source); this.fold(); }
-  clear() { this.sources.clear(); this.fold(); }
+  clear() { this.sources.clear(); this.padPresses.length = 0; this.fold(); }
   click() { this.edge |= A.KEY_CLICK; }
   any() { this.activity = true; }
 
   setHeld(keys) {
+    this.padPresses.length = 0;
     this.sources = new Map(Array.from(keys, k => [k, k]));
     this.fold();
   }
 
   sample(core) {
     const state = core.u32(A.GS_STATE);
-    let held = this.held, edge = this.edge;
+    let held = this.held, edge = this.edge, rel = this.rel;
+    // One browser dispatch can contain a whole pad sweep or both D taps.
+    // Keep the live held mask and simultaneous JUMP, but feed ordered presses
+    // to the native combo recognizer one per tick. Never replay them in menus.
+    if (state !== A.STATE_PLAYING) this.padPresses.length = 0;
+    if (this.padPresses.length) {
+      const press = this.padPresses.shift();
+      for (const later of this.padPresses) {
+        edge &= ~later;
+        // A held key with a release bit was lifted and pressed again.
+        // Preserve that lift now so the steering timer resets on time.
+        if (!(held & later)) rel &= ~later;
+      }
+      edge |= press;
+      if (!(held & press)) rel |= press;
+    }
     if (state === A.STATE_TITLE) {
       if (this.sources.size) held |= A.KEY_ANY;
       if (this.activity) edge |= A.KEY_ANY;
@@ -58,7 +80,7 @@ export class Controls {
     if (state !== A.STATE_SHOP || core.u32(A.GS_SHOP_MENU) !== A.SHOP_MENU_TALK) {
       edge &= ~A.KEY_CLICK;
     }
-    core.step(held, edge, this.rel);
+    core.step(held, edge, rel);
     this.edge = this.rel = 0;
     this.activity = false;
   }
@@ -104,6 +126,7 @@ class Runtime {
     const dirty = g.u32(A.GS_SAVE_DIRTY);
     for (const [key, offset] of fields) this.save[key] = g.u32(offset);
     this.save.tutDone = !!this.save.tutDone;
+    this.save.kidnapSeen = !!this.save.kidnapSeen;
     if (g.u32(A.GS_STATE) === A.STATE_STAGE_CLEAR || g.u32(A.GS_STATE) === A.STATE_GAMEOVER) {
       this.save.best = Math.max(this.save.best, g.u32(A.GS_SCORE));
     }

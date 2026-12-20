@@ -9,99 +9,58 @@
   <meta property="og:image" content="./preview.png">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css">
+  <link rel="modulepreload" href="src/run_tile.js">
+  <link rel="modulepreload" href="src/guide.js">
+  <link rel="modulepreload" href="src/audio.js">
+  <link rel="modulepreload" href="src/font.js">
+  <script type="module" src="src/main.js"></script>
 </head>
 <body>
   <main id="drop" data-mode="pc">
     <canvas id="screen" width="320" height="240" tabindex="0" aria-label="THE HAMSTER DUMPSTER" hidden></canvas>
-
-    <section id="overlay" aria-labelledby="title">
-      <h1 id="title" aria-label="THE HAMSTER DUMPSTER">
-        <canvas id="logo" width="152" height="38" aria-hidden="true">THE HAMSTER DUMPSTER</canvas>
-      </h1>
-      <div class="panel">
-        <div class="row">
-          <label class="heading" for="vol">
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M1 5h3l4-4v14l-4-4H1zM10 5h1v1h1v4h-1v1h-1zM12 2h1v1h1v2h1v6h-1v2h-1v1h-1v-2h1v-2h1V6h-1V4h-1z"/>
-            </svg>
-            VOLUME
-          </label>
-          <output id="percent" for="vol">0%</output>
-        </div>
-        <p class="advice">0%에서 천천히 올려 편한 음량을 찾으세요.</p>
-        <input id="vol" type="range" min="0" max="100" value="0" autocomplete="off"
-               aria-label="게임 음량" aria-describedby="soundStatus" disabled>
-        <div class="ticks" aria-hidden="true"><span>0%</span><span>25</span><span>50</span><span>75</span><span>100%</span></div>
-        <p id="soundStatus" role="status">볼륨을 올리면 테스트음이 반복됩니다.</p>
-
-        <div class="row mode">
-          <span class="heading" id="controlsLabel">
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path fill-rule="evenodd" d="M3 3h10v1h1v2h1v7h-3v-1h-1v-1H5v1H4v1H1V6h1V4h1zM4 5v2H2.5v1.5H4V10h1.5V8.5H7V7H5.5V5zM11 5h2v2h-2zM9 8h2v2H9z"/>
-            </svg>
-            CONTROLS
-          </span>
-          <span id="modeInfo">자동 감지</span>
-          <div class="selector" role="group" aria-labelledby="controlsLabel" aria-describedby="modeInfo">
-            <button type="button" data-mode-option="pc" aria-pressed="true">PC</button>
-            <button type="button" data-mode-option="mobile" aria-pressed="false">MOBILE</button>
-          </div>
-        </div>
-        <p class="summary">
-          <span class="pc-only">WASD / 방향키 · SPACE · C (SHOP) · R · ESC</span>
-          <span class="mobile-only">좌측 패드 이동·드리프트·스핀 · <span class="rightKeys">우측 JUMP / DASH</span></span>
-        </p>
-
-        <button id="start" type="button" disabled>
-          <span id="status">LOADING HPAK...</span>
-        </button>
-        <p id="hint" role="alert" hidden></p>
-        <label id="fileBtn" hidden>HAMSTER.HPK 열기<input type="file" id="file" accept=".hpk"></label>
+    <section id="overlay" aria-label="THE HAMSTER DUMPSTER">
+      <canvas id="guideArt" width="320" height="240" aria-hidden="true"></canvas>
+      <button type="button" id="volDown" aria-label="음량 5% 낮추기">-</button>
+      <input id="vol" type="range" min="0" max="100" step="1" value="0" autocomplete="off"
+             aria-label="게임 음량" aria-describedby="soundStatus">
+      <button type="button" id="volUp" aria-label="음량 5% 높이기">+</button>
+      <output id="percent" for="vol">0%</output>
+      <span id="soundStatus" role="status">음량을 올리면 테스트음이 반복됩니다.</span>
+      <div role="group" aria-label="조작 방식">
+        <button type="button" data-mode-option="pc" aria-pressed="true">PC</button>
+        <button type="button" data-mode-option="mobile" aria-pressed="false">MOBILE</button>
       </div>
+      <button id="start" type="button" disabled><span id="status">LOADING</span></button>
+      <p id="hint" role="alert" hidden></p>
+      <label id="fileBtn" hidden>HAMSTER.HPK 열기<input type="file" id="file" accept=".hpk"></label>
     </section>
 
     <div id="deck" hidden>
-      <div id="mobileControls" class="mobile-only">
-        <div class="utilities">
-          <button type="button" data-key="ESC">BACK</button>
-          <button type="button" data-key="C">SHOP</button>
-          <button type="button" data-key="R">RETRY</button>
+      <div class="tools">
+        <button type="button" id="volBtn" aria-controls="volumePanel" aria-expanded="false" title="볼륨 조절">
+          VOL <span id="volReadout">0%</span>
+        </button>
+        <div id="volumePanel" role="group" aria-label="음량 조절" hidden>
+          <button type="button" id="gameVolDown" aria-label="음량 5% 낮추기">-</button>
+          <input id="gameVol" type="range" min="0" max="100" step="1" value="0" autocomplete="off" aria-label="게임 음량">
+          <button type="button" id="gameVolUp" aria-label="음량 5% 높이기">+</button>
+          <button type="button" id="mute" aria-pressed="false">MUTE</button>
         </div>
-        <div data-pad role="group" aria-label="이동 패드">
+        <button type="button" id="fsBtn" title="전체화면" aria-label="전체화면">FULL</button>
+      </div>
+      <div id="mobileControls">
+        <button type="button" data-key="ESC">BACK</button>
+        <button type="button" data-key="C">SHOP</button>
+        <button type="button" data-key="R">RETRY</button>
+        <div data-pad role="group" aria-label="이동 패드. D를 길게 눌러 가속, 두 번 눌러 대시">
           <span data-dir="W">W</span>
           <span data-dir="A">A</span>
           <span data-dir="S">S</span>
           <span data-dir="D">D</span>
         </div>
-        <div class="actions">
-          <button type="button" data-key="D">DASH<small>RUN<span> · D</span></small></button>
-          <button type="button" data-key="SPACE">JUMP<small>OK<span> · SPACE</span></small></button>
-        </div>
-      </div>
-
-      <div class="tools">
-        <button type="button" id="volBtn" aria-label="볼륨 조절" aria-controls="volumePanel" aria-expanded="false" title="볼륨 조절">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M1 5h3l4-4v14l-4-4H1z"/>
-            <path class="on" d="M10 5h1v1h1v4h-1v1h-1zM12 2h1v1h1v2h1v6h-1v2h-1v1h-1v-2h1v-2h1V6h-1V4h-1z"/>
-            <path class="off" d="M10 5h1v1h1v1h1V6h1V5h1v2h-1v2h1v2h-1v-1h-1V9h-1v1h-1v1h-1V9h1V7h-1z"/>
-          </svg>
-          <span id="volReadout">0%</span>
-        </button>
-        <button type="button" id="fsBtn" title="전체화면" aria-label="전체화면">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path class="expand" d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/>
-            <path class="shrink" d="M4 1h2v5H1V4h3zM10 1h2v3h3v2h-5zM1 10h5v5H4v-3H1zM10 10h5v2h-3v3h-2z"/>
-          </svg>
-          <span>FULLSCREEN</span>
-        </button>
-        <div id="volumePanel" hidden>
-          <button type="button" id="mute" aria-pressed="false">MUTE</button>
-          <input type="range" id="gameVol" min="0" max="100" value="0" autocomplete="off" aria-label="게임 음량">
-        </div>
+        <button type="button" data-key="SPACE" aria-label="JUMP / SPACE">JUMP</button>
       </div>
     </div>
   </main>
-  <script type="module" src="src/main.js"></script>
 </body>
 </html>

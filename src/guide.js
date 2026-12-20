@@ -1,9 +1,12 @@
 import { AudioEngine } from './audio.js';
-import { buildLogoMask, LOGO_INK } from './font.js';
+import { bootScreen } from './boot.js';
+import { drawVolume } from './deck.js';
 import { detectInputMode } from './mobile_controls.js';
+import { bindVolumeInput } from './volume_input.js';
 
-// The native mixer and standalone tools default to unity. Every browser session
-// starts silent, even on a reload where the browser restores form values.
+const $ = id => document.getElementById(id);
+
+// One device and one gain from the first gesture through the whole game.
 export function createSoundCheck(pack) {
   const audio = new AudioEngine(pack);
   audio.setMasterGain(0);
@@ -27,18 +30,7 @@ export function createSoundCheck(pack) {
   };
 }
 
-export function initGuide() {
-  const logo = document.getElementById('logo');
-  const ctx = logo.getContext('2d');
-  const mask = buildLogoMask();
-  const image = ctx.createImageData(logo.width, logo.height);
-  for (let i = 0; i < mask.length; i++) {
-    if (!mask[i]) continue;
-    image.data.set(LOGO_INK[mask[i]], 4 * i);
-    image.data[4 * i + 3] = 255;
-  }
-  ctx.putImageData(image, 0, 0);
-
+function initMode(draw) {
   const detected = detectInputMode({
     coarse: matchMedia('(pointer: coarse)').matches,
     hover: matchMedia('(hover: hover)').matches,
@@ -49,9 +41,9 @@ export function initGuide() {
   });
   const options = document.querySelectorAll('[data-mode-option]');
   function choose(mode) {
-    document.getElementById('drop').dataset.mode = mode;
-    document.getElementById('modeInfo').textContent = mode === detected ? '자동 감지' : '직접 선택';
+    $('drop').dataset.mode = mode;
     for (const button of options) button.setAttribute('aria-pressed', String(button.dataset.modeOption === mode));
+    draw();
   }
   choose(detected);
   for (const button of options) {
@@ -62,70 +54,67 @@ export function initGuide() {
   }
 }
 
-export function bindVolume(check, canvas) {
+export function initGuide(check, canvas) {
   const { audio } = check;
-  const $ = id => document.getElementById(id);
+  const screen = bootScreen(audio);
   const guide = $('vol'), game = $('gameVol');
   const indicator = $('soundStatus'), button = $('volBtn'), panel = $('volumePanel'), mute = $('mute');
   const idle = indicator.textContent;
   function updateIndicator() {
-    const playing = !!audio.preview && audio.ready;
-    indicator.classList.toggle('playing', playing);
-    const message = !audio.masterGain ? idle : playing ? '테스트음 반복 재생 중' : '테스트음을 재생할 수 없습니다.';
+    if ($('overlay').hidden) return;
+    const message = !audio.masterGain ? idle : audio.preview && audio.ready ?
+      (audio.preview.kind === 'title' ? 'Low Beam v2 반복 재생 중' : '테스트음 반복 재생 중') :
+      '소리가 들리지 않으면 음량을 다시 조절하세요.';
     if (indicator.textContent !== message) indicator.textContent = message;
+    screen.draw();
   }
-  function showVolume(percent) {
+  function showVolume(level) {
     for (const slider of [guide, game]) {
-      slider.value = percent;
-      slider.style.setProperty('--position', percent + '%');
-      slider.setAttribute('aria-valuetext', percent + '%');
+      slider.valueAsNumber = level;
+      slider.setAttribute('aria-valuetext', level + '%');
     }
-    $('percent').value = percent + '%';
-    $('volReadout').textContent = audio.muted ? 'OFF' : percent + '%';
-    button.classList.toggle('silent', audio.muted || !audio.masterGain);
+    $('percent').value = level + '%';
+    $('volReadout').textContent = audio.muted ? 'OFF' : level + '%';
     mute.setAttribute('aria-pressed', String(audio.muted));
     mute.textContent = audio.muted ? 'UNMUTE' : 'MUTE';
-    if (audio.ctx) audio.ctx.addEventListener('statechange', updateIndicator);
     updateIndicator();
+    drawVolume();
   }
   function open(value) {
     panel.hidden = !value;
     button.setAttribute('aria-expanded', String(value));
     if (!value) canvas.focus({ preventScroll: true });
+    drawVolume();
   }
+  function unlock() {
+    if (!audio.ready) audio.unlock();
+    if (!$('overlay').hidden && audio.masterGain) audio.startPreview();
+    if (audio.ctx) audio.ctx.addEventListener('statechange', updateIndicator);
+  }
+
+  initMode(screen.draw);
   showVolume(0);
-  guide.disabled = false;
-  const thumb = parseFloat(getComputedStyle(guide).getPropertyValue('--thumb-width'));
   for (const slider of [guide, game]) {
-    slider.addEventListener('pointerdown', () => audio.unlock());
-    // Native touch dragging can ignore the first ~16 px, including the whole
-    // 0-5% region on a phone. Pointer moves arrive even for those short drags.
-    slider.addEventListener('pointermove', event => {
-      if (event.pointerType !== 'touch' || !event.isPrimary || !event.buttons) return;
-      const { left, width } = slider.getBoundingClientRect();
-      if (width <= thumb) return;
-      const next = Math.round(100 * (event.clientX - left - thumb / 2) / (width - thumb));
-      const previous = slider.value;
-      slider.valueAsNumber = next;
-      if (slider.value !== previous) slider.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    // Some touch browsers only grant user activation at the end of a drag.
-    slider.addEventListener('pointerup', () => {
-      if (!audio.ready && slider.valueAsNumber) showVolume(check.change(slider.valueAsNumber));
-    });
+    bindVolumeInput(slider, $(slider.id + 'Down'), $(slider.id + 'Up'), unlock);
     slider.addEventListener('input', () => showVolume(check.change(slider.valueAsNumber)));
   }
+  game.addEventListener('focus', drawVolume);
+  game.addEventListener('blur', drawVolume);
   button.addEventListener('click', () => open(panel.hidden));
   mute.addEventListener('click', () => {
     audio.unlock();
     audio.setMuted(!audio.muted);
     showVolume(game.valueAsNumber);
   });
-  document.addEventListener('pointerdown', event => {
+  function outside(event) {
     if (!panel.hidden && !event.target.closest('.tools')) open(false);
-  }, true);
-  document.addEventListener('focusin', event => {
-    if (!panel.hidden && !event.target.closest('.tools')) open(false);
+  }
+  document.addEventListener('pointerdown', outside, true);
+  document.addEventListener('focusin', outside);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) audio.stopPreview();
+    else if (!$('overlay').hidden && audio.masterGain) audio.startPreview();
+    updateIndicator();
   });
-  return () => open(false);
+  return { ...screen, updateIndicator, closeVolume: () => open(false) };
 }

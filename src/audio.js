@@ -260,9 +260,38 @@ function fadeTo(param, target, now) {
   return end;
 }
 
+const PREVIEW_FRAMES = 15750; // Two beats at 168 BPM.
+
+function chimePreview(ctx) {
+  const buffer = ctx.createBuffer(1, PREVIEW_FRAMES, AUDIO_RATE);
+  const out = buffer.getChannelData(0);
+  // E4 B4 C#5 G4 over two soft E3 pulses. Sixteenth, MIDI note, level, decay (s).
+  const notes = [
+    [0, 64, 1, 0.125], [0, 52, 0.5, 0.15],
+    [2, 71, 0.85, 0.115], [3, 73, 0.48, 0.094],
+    [4, 67, 0.91, 0.18], [4, 52, 0.43, 0.128],
+  ];
+  for (const [step, note, level, decay] of notes) {
+    const first = Math.round(step * PREVIEW_FRAMES / 8);
+    const omega = 2 * Math.PI * 440 * 2 ** ((note - 69) / 12);
+    for (let i = first; i < out.length; i++) {
+      const t = (i - first) / AUDIO_RATE;
+      const p = omega * t + 0.24 * (1 - Math.exp(-170 * t));
+      const body = Math.exp(-t / decay);
+      // Round off the pulse with just four partials. The bright attack dies first.
+      const pulse = Math.sin(p) + body * (0.18 * Math.sin(2 * p) + 0.125 * Math.sin(3 * p)
+        + 0.095 * body * Math.sin(4.015 * p));
+      const edge = Math.min(1, t * 240, (out.length - 1 - i) / 550);
+      const window = 0.5 - 0.5 * Math.cos(Math.PI * edge);
+      out[i] += 0.479 * level * body * window * pulse; // -15.2 LUFS, looped mono
+    }
+  }
+  return buffer;
+}
+
 function titlePreview(ctx, sound) {
-  // Two beats at 168 BPM. Leave 517 samples before the downbeat at 252000.
-  const first = 251483, length = 15750, overlap = 441;
+  // Leave 517 samples before the downbeat at 252000.
+  const first = 251483, length = PREVIEW_FRAMES, overlap = 441;
   if (!sound?.loop || sound.rate !== AUDIO_RATE || !sound.pcm || sound.pcm.length < first + length) return null;
   const pcm = sound.pcm;
   // At unity this passage measures -15.23 LUFS, matching the loud title
@@ -281,11 +310,25 @@ function titlePreview(ctx, sound) {
   return buffer;
 }
 
+function releasePreview({ source, envelope, start }, now, running) {
+  if (!running || start > now) {
+    // A queued restart has no audible tail and a suspended clock cannot fade.
+    source.stop(now);
+    source.onended?.();
+    return now;
+  }
+  const end = fadeTo(envelope.gain, 0, now);
+  source.stop(end);
+  return end;
+}
+
 export class AudioEngine {
-  constructor(pack) {
+  constructor(pack = null) {
     this.pack = pack;
-    this.mixer = new PcmMixer(pack);
+    this.mixer = pack ? new PcmMixer(pack) : null;
     this.ctx = null;
+    this.resuming = false;
+    this.previewRequested = false;
     this.volume = 1;
     this.muted = false;
     this.preview = null;
@@ -303,6 +346,16 @@ export class AudioEngine {
   get ready() { return this.ctx?.state === 'running'; }
   get masterGain() { return this.volume; }
 
+  attachPack(pack) {
+    if (!pack?.sfx) return false;
+    if (this.pack === pack) return true;
+    this.pack = pack;
+    this.mixer = new PcmMixer(pack);
+    this.previewBuffer = null;
+    if (this.preview) this.startPreview();
+    return true;
+  }
+
   unlock() {
     if (!this.ctx) {
       const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -319,9 +372,27 @@ export class AudioEngine {
       this.prime = true;
       this.half = 0;
     }
-    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
-      this.ctx.resume()?.catch(() => {}); // Retry on the next gesture if the device is unavailable.
+    if (this.ready) return true;
+    if (this.ctx.state === 'closed') {
+      this.stopPreview();
+      return false;
     }
+    if (this.resuming) return true;
+    const finish = () => {
+      this.resuming = false;
+      if (!this.ready) this.stopPreview();
+      else if (this.previewRequested) this.startPreview();
+      this.previewRequested = false;
+    };
+    let pending;
+    try { pending = this.ctx.resume(); }
+    catch { this.stopPreview(); return false; }
+    if (!pending) {
+      finish();
+      return this.ready;
+    }
+    this.resuming = true;
+    pending.then(finish, finish);
     return true;
   }
 
@@ -335,37 +406,57 @@ export class AudioEngine {
   setMuted(m) { this.muted = m; this.applyVolume(); }
   applyVolume() {
     if (this.master) fadeTo(this.master.gain, this.muted ? 0 : this.masterGain, this.ctx.currentTime);
+    if (this.muted || !this.masterGain) this.stopPreview();
   }
 
-  // The device clock can still be suspended while unlock() waits for resume().
-  // No game events, mixer voices or FIFO headers are needed for this loop.
+  // Wait for the device, never for the pack. A rejected resume cannot strand a loop.
   startPreview() {
     const ctx = this.ctx;
     if (!ctx || ctx.state === 'closed' || this.muted || !this.masterGain) return false;
-    if (this.preview) return true;
-    this.previewBuffer ??= titlePreview(ctx, this.pack.sfx[SFX.BGM_TITLE]);
-    if (!this.previewBuffer) return false;
+    if (!this.ready && !this.preview) {
+      this.previewRequested = this.resuming;
+      return this.previewRequested;
+    }
+    if (this.preview && this.previewBuffer) return true;
+    this.previewBuffer ??= this.pack ? titlePreview(ctx, this.pack.sfx[SFX.BGM_TITLE]) : chimePreview(ctx);
+    if (!this.previewBuffer) {
+      this.stopPreview();
+      return false;
+    }
     const source = ctx.createBufferSource();
     const envelope = ctx.createGain();
     source.buffer = this.previewBuffer;
     source.loop = true;
     source.connect(envelope);
     envelope.connect(this.master);
-    source.onended = () => { source.disconnect(); envelope.disconnect(); };
-    const start = Math.max(ctx.currentTime, this.previewEnd);
+    source.onended = () => {
+      source.disconnect();
+      envelope.disconnect();
+      source.onended = null;
+      // Chrome can stop advancing a gain ramp when the last queued loop is
+      // cancelled before it starts. Latch silence once its release is over.
+      if (!this.tick && (this.muted || !this.masterGain) && ctx.currentTime >= this.previewEnd) {
+        this.master.gain.cancelScheduledValues(ctx.currentTime);
+        this.master.gain.value = 0;
+      }
+    };
+    // Ordinary restarts wait for release. Pack arrival starts both ramps together.
+    const now = ctx.currentTime;
+    const start = this.preview ? now : Math.max(now, this.previewEnd);
+    if (this.preview) releasePreview(this.preview, now, this.ready);
     envelope.gain.value = 0;
     fadeTo(envelope.gain, 1, start);
     source.start(start);
-    this.preview = { source, envelope };
+    this.preview = { source, envelope, start, kind: this.pack ? 'title' : 'chime' };
     return true;
   }
 
   stopPreview() {
+    this.previewRequested = false;
     if (!this.preview) return;
-    const { source, envelope } = this.preview;
+    const end = releasePreview(this.preview, this.ctx.currentTime, this.ready);
+    this.previewEnd = Math.max(this.previewEnd, end);
     this.preview = null;
-    this.previewEnd = fadeTo(envelope.gain, 0, this.ctx.currentTime);
-    source.stop(this.previewEnd);
   }
 
   submit(pcm, first) {
@@ -386,6 +477,7 @@ export class AudioEngine {
   }
 
   pump(gs) {
+    if (!this.mixer) return [];
     this.mixer.update(gs);
     const now = Math.floor(this.ctx ? this.ctx.currentTime * AUDIO_RATE + 1e-7 : this.tick * AUDIO_RATE / 60);
     this.tick++;
