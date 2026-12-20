@@ -1,161 +1,213 @@
-// Boot: fetch the real HPAK with progress, wire input/audio, run the 60 Hz loop.
+// Load the pack eagerly. The first frame and its audio wait for START GAME.
 import { parseHpk, TOTAL_ASSETS } from './hpk.js';
 import { abi } from './core.js';
-import { AudioEngine } from './audio.js';
 import { createGame } from './runtime.js';
+import { initGuide, createSoundCheck, bindVolume } from './guide.js';
+import { bindTouchControls } from './mobile_controls.js';
 
-const $ = (id) => document.getElementById(id);
+const $ = id => document.getElementById(id);
 const canvas = $('screen'), ctx2d = canvas.getContext('2d', { alpha: false });
-const overlay = $('overlay'), status = $('status'), hint = $('hint');
-const barWrap = $('barWrap'), barFill = $('barFill');
+const drop = $('drop'), overlay = $('overlay'), start = $('start'), status = $('status');
 const image = ctx2d.createImageData(abi.FB_WIDTH, abi.FB_HEIGHT);
 const pixels = new Uint32Array(image.data.buffer);
+const query = new URLSearchParams(location.search);
 
-// The repository server serves /web/ and /assets/. Static builds place the
-// pack next to index.html. Avoid a failed request on either standard route.
+// Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
 const packs = ['./hamster.hpk', '../assets/export/hamster.hpk'];
 if (/^\/web\/(?:index\.html)?$/.test(location.pathname)) packs.reverse();
-const CANDIDATES = [new URLSearchParams(location.search).get('hpk'), ...packs].filter(Boolean);
 
 async function readWithProgress(res) {
-  const total = Number(res.headers.get('content-length')) || 0;
-  if (!res.body || !res.body.getReader) {
-    const buf = await res.arrayBuffer();
-    if (barFill) barFill.style.width = '100%';
-    return buf;
-  }
-  const reader = res.body.getReader();
-  const chunks = [];
+  const total = Number(res.headers.get('content-length'));
+  if (!res.body?.getReader || !total) return res.arrayBuffer();
+  const reader = res.body.getReader(), chunks = [];
   let loaded = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value);
     loaded += value.byteLength;
-    if (total > 0) {
-      const pct = Math.min(100, Math.round((loaded / total) * 100));
-      if (barFill) barFill.style.width = `${pct}%`;
-      status.textContent = `LOADING… ${pct}%`;
+    const pct = Math.min(100, Math.round(loaded / total)) + '%';
+    if (!preparing) {
+      start.style.setProperty('--loading', pct);
+      status.textContent = 'LOADING HPAK... ' + pct;
     }
   }
-  const out = new Uint8Array(loaded);
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.byteLength; }
-  return out.buffer;
+  return new Blob(chunks).arrayBuffer();
 }
 
 async function fetchPack() {
-  for (const url of CANDIDATES) {
+  for (const url of [query.get('hpk'), ...packs].filter(Boolean)) {
     try {
       const res = await fetch(url);
-      if (!res.ok) continue;
-      return { buf: await readWithProgress(res), url };
-    } catch { /* try next */ }
+      if (res.ok) return { buf: await readWithProgress(res), url };
+    } catch { /* Try the next location, then offer the local file picker. */ }
   }
   return null;
 }
 
-function showPicker(msg) {
-  status.textContent = msg;
-  if (barWrap) barWrap.hidden = true;
-  hint.textContent = 'Drop hamster.hpk here or open it below.';
-  $('fileBtn').hidden = false;
+function loadError(message, picker = true) {
+  start.hidden = true;
+  $('hint').hidden = false;
+  $('hint').textContent = message;
+  $('fileBtn').hidden = !picker;
 }
 
-let started = false;
-async function start(buf, label) {
-  if (started) return;
-  started = true;
-  let pack, game, audio;
+const root = document.documentElement;
+const fullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;
+const requestFull = root.requestFullscreen || root.webkitRequestFullscreen;
+const exitFull = document.exitFullscreen || document.webkitExitFullscreen;
+
+function toggleFullscreen() {
+  // Keep the request on the gesture stack. WebKit may return void or throw
+  // synchronously. Denials leave the same viewport and input targets intact.
   try {
-    pack = parseHpk(buf);
-    if (pack.loaded !== TOTAL_ASSETS) throw new Error(pack.errors[0] || 'Expected 162 assets');
-    audio = new AudioEngine(pack);
-    game = await createGame(pack, audio);
-  } catch (e) {
-    started = false;
-    if (!globalThis.WebAssembly || e instanceof WebAssembly.CompileError) {
-      status.textContent = 'WEBASSEMBLY SIMD REQUIRED';
-      hint.textContent = 'Open this page in a browser with WebAssembly SIMD enabled.';
-    } else showPicker('LOAD ERROR: ' + e.message);
-    return;
-  }
-  console.info(`HPAK ${label}: ${pack.loaded}/${TOTAL_ASSETS} assets`);
-  globalThis.__hamster = { game, raster: game.r, audio, pack };
-  if (barWrap) barWrap.hidden = true;
-  status.textContent = 'THE HAMSTER DUMPSTER';
-  hint.textContent = 'CLICK OR PRESS ANY KEY TO PLAY';
-  $('fileBtn').hidden = true;
-  wireInput(game, audio);
-  const q = new URLSearchParams(location.search);
-  if (q.has('autostart') || q.has('scene')) overlay.hidden = true;
-  if (q.get('scene')) game.debugEnter(q.get('scene'));
-  loop(game);
+    const result = fullscreen() ? exitFull?.call(document) : requestFull?.call(root);
+    result?.catch(() => {});
+  } catch { /* Full viewport also works without the browser API. */ }
+}
+
+function syncFullscreen() {
+  const full = !!fullscreen(), button = $('fsBtn');
+  button.hidden = full ? !exitFull : !requestFull;
+  button.classList.toggle('full', full);
+  button.title = full ? '전체화면 나가기' : '전체화면';
+  button.setAttribute('aria-label', button.title);
 }
 
 const KEYMAP = { KeyD: 'D', ArrowRight: 'D', KeyA: 'A', ArrowLeft: 'A', KeyW: 'W', ArrowUp: 'W', KeyS: 'S',
-  ArrowDown: 'S', Space: 'SPACE', Enter: 'SPACE', KeyR: 'R', KeyC: 'C', Escape: 'ESC' };
+  ArrowDown: 'S', Space: 'SPACE', Enter: 'SPACE', NumpadEnter: 'SPACE', KeyR: 'R', KeyC: 'C', Escape: 'ESC' };
 
-function wireInput(game, audio) {
-  const unlock = () => { audio.unlock(); overlay.hidden = true; canvas.focus(); };
-  window.addEventListener('keydown', (e) => {
-    if (e.target instanceof HTMLInputElement) return;
-    unlock();
-    const k = KEYMAP[e.code];
-    if (k) e.preventDefault();
-    if (!e.repeat) game.input.down(k || '', e.code);
+function wireInput(game, check) {
+  const { audio } = check, { input } = game;
+  const closeVolume = bindVolume(check, canvas);
+  const touch = bindTouchControls($('mobileControls'), input);
+  function clear() {
+    touch.clear();
+    input.clear();
+  }
+
+  function begin() {
+    if (start.disabled || overlay.hidden) return;
+    check.start();
+    if (!fullscreen()) toggleFullscreen();
+    overlay.hidden = true;
+    canvas.hidden = $('deck').hidden = false;
+    syncFullscreen();
+    canvas.focus({ preventScroll: true });
+    // Even debug scenes require confirmation. A query must never bypass sound check.
+    if (query.get('scene')) game.debugEnter(query.get('scene'));
+    loop(game);
+  }
+  start.addEventListener('click', begin);
+  window.addEventListener('keydown', e => {
+    if (e.isComposing || e.altKey || e.metaKey || e.ctrlKey) return;
+    let key = KEYMAP[e.code];
+    if (!overlay.hidden) {
+      if (key === 'SPACE' && !e.target.closest('button, input[type=file]')) {
+        e.preventDefault();
+        if (!e.repeat) begin();
+      }
+      return;
+    }
+    if (key === 'ESC') {
+      if (e.repeat) return;
+      if (!$('volumePanel').hidden) { closeVolume(); return; }
+      // A browser-owned Escape must never also quit the current race.
+      if (fullscreen()) { toggleFullscreen(); return; }
+    } else if (key === 'SPACE' && e.target.dataset.key) {
+      key = e.target.dataset.key;
+    } else if (e.target.closest('button, input')) {
+      return;
+    }
+    if (key) e.preventDefault();
+    if (e.repeat) return;
+    if (!audio.ready) audio.unlock();
+    input.down(key || '', e.code);
   });
-  window.addEventListener('keyup', (e) => game.input.up(e.code));
-  window.addEventListener('blur', () => game.input.clear());
-  canvas.addEventListener('pointerdown', (e) => { if (e.button === 0) { unlock(); game.input.click(); } });
-  overlay.addEventListener('pointerdown', unlock);
-  const mute = $('mute'), vol = $('vol');
-  mute.addEventListener('click', () => {
-    audio.unlock();
-    const m = mute.getAttribute('aria-pressed') !== 'true';
-    mute.setAttribute('aria-pressed', String(m));
-    mute.textContent = m ? 'MUTE' : 'SND';
-    audio.setMuted(m);
+  window.addEventListener('keyup', e => input.up(e.code));
+  window.addEventListener('blur', clear);
+  window.addEventListener('pagehide', clear);
+  window.addEventListener('resize', () => touch.clear());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clear();
+      audio.stopPreview();
+    } else if (!overlay.hidden && audio.masterGain) audio.startPreview();
   });
-  vol.addEventListener('input', () => audio.setVolume(vol.value / 100));
-  audio.setVolume(vol.value / 100);
-  $('fsBtn')?.addEventListener('click', () => {
-    const wrap = $('drop');
-    if (document.fullscreenElement) document.exitFullscreen();
-    else wrap?.requestFullscreen?.();
+  for (const event of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(event, () => {
+      syncFullscreen();
+      clear();
+      if (overlay.hidden) closeVolume();
+    });
+  }
+  $('fsBtn').addEventListener('click', () => {
+    closeVolume();
+    toggleFullscreen();
+  });
+  canvas.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    if (!audio.ready) audio.unlock();
+    canvas.focus({ preventScroll: true });
+    input.click(); // Controls scopes KEY_CLICK to shop and story dialogue.
+  });
+  $('mobileControls').addEventListener('pointerdown', () => {
+    if (!audio.ready) audio.unlock();
+    canvas.focus({ preventScroll: true });
   });
 }
 
 function loop(game) {
   const STEP = 1 / 60;
-  let last = performance.now(), acc = 0, frames = 0, fpsT = last;
-  const fps = $('fps');
+  let last = performance.now(), acc = 0;
   function frame(now) {
-    // Keep the legend and its first voice together until a user gesture.
-    if (!overlay.hidden) { last = fpsT = now; requestAnimationFrame(frame); return; }
     acc += Math.min(0.125, (now - last) / 1000);
     last = now;
-    if (acc < STEP) { requestAnimationFrame(frame); return; }
-    while (acc >= STEP) { game.tick({ deferAudio: true }); acc -= STEP; }
-    pixels.set(game.render());
-    game.pumpAudio();
-    ctx2d.putImageData(image, 0, 0);
-    frames++;
-    if (now - fpsT > 1000) { fps.textContent = `${frames} FPS`; frames = 0; fpsT = now; }
+    if (acc >= STEP) {
+      while (acc >= STEP) { game.tick({ deferAudio: true }); acc -= STEP; }
+      pixels.set(game.render());
+      game.pumpAudio();
+      ctx2d.putImageData(image, 0, 0);
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 }
 
-const drop = $('drop');
-drop.addEventListener('dragover', (e) => { e.preventDefault(); });
-drop.addEventListener('drop', async (e) => {
+let preparing = false;
+async function prepare(buf, label) {
+  if (preparing) return;
+  preparing = true;
+  try {
+    const pack = parseHpk(buf);
+    if (pack.loaded !== TOTAL_ASSETS) throw new Error(pack.errors[0] || 'Incomplete HPAK');
+    const check = createSoundCheck(pack);
+    const game = await createGame(pack, check.audio);
+    wireInput(game, check);
+    globalThis.__hamster = { game, raster: game.r, audio: check.audio, pack };
+    console.info('HPAK ' + label + ': ' + pack.loaded + '/' + TOTAL_ASSETS + ' assets');
+    $('fileBtn').hidden = $('hint').hidden = true;
+    status.textContent = 'START GAME';
+    start.disabled = start.hidden = false;
+  } catch (e) {
+    preparing = false;
+    if (!globalThis.WebAssembly || e instanceof WebAssembly.CompileError) {
+      loadError('WebAssembly SIMD를 지원하는 브라우저에서 열어 주세요.', false);
+    } else loadError('LOAD ERROR: ' + e.message);
+  }
+}
+
+initGuide();
+async function openLocal(file) {
+  if (file && !preparing) await prepare(await file.arrayBuffer(), file.name);
+}
+drop.addEventListener('dragover', e => e.preventDefault());
+drop.addEventListener('drop', e => {
   e.preventDefault();
-  const f = e.dataTransfer.files[0];
-  if (f) start(await f.arrayBuffer(), f.name);
+  openLocal(e.dataTransfer.files[0]);
 });
-$('file').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) start(await f.arrayBuffer(), f.name); });
+$('file').addEventListener('change', e => openLocal(e.target.files[0]));
 
 const got = await fetchPack();
-if (got) start(got.buf, got.url);
-else showPicker('HAMSTER.HPK NOT FOUND');
+if (got) await prepare(got.buf, got.url);
+else if (!preparing) loadError('HAMSTER.HPK 파일을 끌어 놓거나 직접 열어 주세요.');

@@ -33,3 +33,31 @@ export const HUD_FONT = new Uint8Array([
   0x00,0x80,0x40,0x20,0x10,0x08,0x00,0x00, 0x70,0x10,0x10,0x10,0x10,0x10,0x70,0x00,
   0x20,0x50,0x88,0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,0x00,0x00,0xf8,0x00,
 ]);
+
+// Share the HUD stamp with the sound check without booting a second game.
+export const LOGO_INK = [0,0x873345,0x381c30,0xfffdeb,0xfff5cd,0xffdf9a,0xffc06d,0xffed72,0xffc534,0xff9a29,0xff6536]
+  .map(color => [color >> 16, (color >> 8) & 255, color & 255]);
+
+export function buildLogoMask() {
+  const w = 152, h = 38, m = new Uint8Array(w * h);
+  const put = (str, x0, y0, sx, base) => {
+    for (let i = 0; i < str.length; i++) {
+      const g = (str.charCodeAt(i) - 32) * 8;
+      for (let row = 0; row < 7; row++) for (let bit = 0; bit < 6; bit++) {
+        if (!(HUD_FONT[g + row] & (0x80 >> bit))) continue;
+        const shade = row >> 1;
+        const off = (y0 + 2 * row) * w + x0 + (i * 6 + bit) * sx - shade;
+        m.fill(base + shade, off, off + sx);
+        m.fill(base + shade, off + w, off + w + sx);
+      }
+    }
+  };
+  put('THE HAMSTER', 13, 2, 2, 3);
+  put('DUMPSTER', 7, 19, 3, 7);
+  for (let i = w; i < (h - 1) * w; i++) {
+    if (m[i] >= 3) continue;
+    if (m[i-1] >= 3 || m[i+1] >= 3 || m[i-w] >= 3 || m[i+w] >= 3) m[i] = 2;
+    else if (m[i-2*w] >= 3 || m[i-3*w] >= 3) m[i] = 1;
+  }
+  return m;
+}

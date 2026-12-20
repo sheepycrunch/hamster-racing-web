@@ -42,28 +42,36 @@ export const RFLAG = Object.freeze({ REVERSE: 1, NO_SCORE: 2, BIPED: 4, HANDSTAN
 export const ENEMIES = Object.freeze([
   // name           skin scale   rad/s  stamina (seconds at 1x drain), attack and rig
   ['QUAD_RUNNER',    3, 1.00,  0.88,  9.6],
-  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 1.55, burst: 3, interval: 0.16 }],
+  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 2.10, burst: 3, interval: 0.20 }],
   ['BIPED_RUNNER',   5, 1.00,  1.40,  8.6, { biped: true }],
   ['BOXER',         32, 1.02,  0.98,  9.4, { biped: true, melee: 0.46, duration: 0.22, reach: 0.40 }],
   ['CLEAVER',       33, 1.04,  0.78,  9.4, { biped: true, melee: 0.66, duration: 0.30, reach: 0.42 }],
-  ['KICKBOARD',     34, 1.02,  1.55,  8.8, { biped: true }],
-  ['WHEELIE_SPIN',  35, 1.02,  1.05,  9.0, { biped: true }],
-  ['ESCOOTER',      36, 1.04, -1.30,  8.6, { biped: true }],
+  ['KICKBOARD',     34, 1.02,  1.55,  5.2, { biped: true }],
+  ['WHEELIE_SPIN',  35, 1.02,  1.05,  5.4, { biped: true }],
+  ['ESCOOTER',      36, 1.04, -1.30,  4.8, { biped: true }],
   ['CANE_ELDER',    37, 0.98,  0.40, 11.0, { noScore: true }],
   ['HANDSTAND',     38, 1.00,  1.15,  9.0, { handstand: true }],
-  ['SCOOTER',       40, 1.10, -1.05,  9.2],
-  ['MOTORCYCLE',    41, 1.14,  1.90,  8.4, {}],
-  ['MINICAR_PISTOL',42, 1.12,  1.00,  9.6, { fire: 1.30 }],
-  ['KEICAR_SMG',    43, 1.18,  1.30,  9.8, { fire: 1.70, burst: 4, interval: 0.11 }],
-  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 1.90, burst: 6, interval: 0.085 }],
-  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.10, cannon: true }],
+  ['SCOOTER',       40, 1.10, -1.05,  5.0],
+  ['MOTORCYCLE',    41, 1.14,  1.90,  5.6, {}],
+  ['MINICAR_PISTOL',42, 1.12,  1.00,  5.8, { fire: 1.65 }],
+  ['KEICAR_SMG',    43, 1.18,  1.30,  6.0, { fire: 2.10, burst: 3, interval: 0.15 }],
+  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 2.40, burst: 4, interval: 0.12 }],
+  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.70, cannon: true }],
   ['TRAIN_3CAR',    46, 1.14,  0.72, 11.0, { train: true, hp: 3 }],
 ].map(([name, skin, scale, speed, stamina, options = {}], ai) => Object.freeze({
   name, skin, scale, speed, stamina, prop: ai < 10 ? 22 + ai : 44 + ai, ...options,
   flags: (options.reverse ? RFLAG.REVERSE : 0) | (options.noScore ? RFLAG.NO_SCORE : 0) |
     (options.biped ? RFLAG.BIPED : 0) | (options.handstand ? RFLAG.HANDSTAND : 0) | (options.train ? RFLAG.TRAIN : 0),
 })));
-const ENTRY_TIMES = [1.2, 3.2, 5.6, 8.4, 11.6, 15];
+const PASSING = new Set([5, 6, 7, 10, 11, 12, 13]);
+const STAGE_PACE = [0, 0, 1, 1, 2, 2, 2, 3];
+const RESPAWN = [5.5, 4.6, 3.8, 3.0];
+const ENTRY_TIMES = [
+  [3.2, 7.2, 11.6, 16.3, 21.5, 26.5],
+  [2.6, 5.8, 9.4, 13.4, 18, 23],
+  [1.8, 4.2, 7.2, 10.5, 14.1, 18],
+  [1.2, 3.2, 5.6, 8.4, 11.6, 15],
+];
 // stage_rosters in rivals.asm, in entry order. Six slots run concurrently.
 export const STAGE_ROSTERS = [
   [0, 8, 2, 9, 5],
@@ -109,7 +117,7 @@ function trackRandom(tick, stream, variant) {
 // Boss orb score rows: radius, angular velocity (rad/s, independent of the saucer), lead (rad).
 export const BOSS_PATTERN = [[2.30, 1.63, 1.46], [3.40, -1.94, -1.67], [1.20, 2.08, 1.83], [2.30, -1.72, -1.52],
   [3.40, 2.26, 1.96], [1.20, -1.85, -1.73], [2.30, 2.19, 2.06], [3.40, -1.59, -1.43]];
-const BOSS_WAVES = [null, { every: 126, ttl: 378, speed: 1.0 }, { every: 94, ttl: 345, speed: 1.23 }, { every: 69, ttl: 345, speed: 1.48 }];
+const BOSS_WAVES = [null, { every: 138, ttl: 354, speed: 1.0 }, { every: 112, ttl: 330, speed: 1.23 }, { every: 88, ttl: 310, speed: 1.48 }];
 
 export const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 export const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
@@ -218,7 +226,7 @@ function aimRound(q, tilt) {
   const da = shortArc(sub(q.aimA, q.a)), dr = sub(q.aimR, q.r);
   const arc = mul(da, add(q.r, q.aimR) * 0.5);
   const cannon = q.kind === 'cannon';
-  const flight = cannon ? f(1.20) : Math.max(f(0.60), div(Math.sqrt(add(sq(arc), sq(dr))), 4.2));
+  const flight = cannon ? f(1.25) : Math.max(f(0.80), div(Math.sqrt(add(sq(arc), sq(dr))), 3.45));
   q.av = div(da, flight); q.vr = div(dr, flight);
   q.vy = cannon ? sub(mul(4.905, add(flight, 1 / 60)), div(sub(q.h, 0.20), flight)) : div(sub(0.22, q.h), flight);
   q.ttl = add(flight, 0.35);
@@ -260,7 +268,8 @@ function constrain(nodes) {
 /** Radial push of the spinning bowl (motion in physics.asm). */
 export function outward(w) {
   const x = div(w, OMEGA100);
-  return x < 1 ? add(mul(0.42, sq(x)), mul(64.5, sq(Math.max(sub(x, 0.8), 0)))) : add(3.22, mul(2.58, sub(x, 1)));
+  const t = clamp(sub(x, .8), 0, 1);
+  return add(mul(.42, sq(x)), mul(4.12, mul(sq(t), sub(sub(3, t), t))));
 }
 export const gap2 = (a1, r1, a2, r2) => add(sq(sub(r1, r2)), mul(mul(sq(2 * sin(sub(a1, a2) / 2)), r2), r1));
 
@@ -326,7 +335,7 @@ export class Sim {
     this.shock = null;                // {x,y,z,r,t}
     this.enemyProjs = []; this.cases = []; this.muzzles = [];
     this.rosterCursor = 0;
-    this.rivals = ENTRY_TIMES.map(rivalSlot);
+    this.rivals = ENTRY_TIMES[STAGE_PACE[this.stage]].map(rivalSlot);
     this.caption = null; this.captionT = 0;
     this.slowmo = 1; this.slowT = 0; this.slowCd = 0;
     this.fail = null;                 // {kind:'spinout'|'eject', t, pos, vel, rot, spin}
@@ -406,10 +415,8 @@ export class Sim {
       if (this.trickTimer === 1.2 && this.trick > TRICK.JUMP) this._dropSeed(false);
       this._laps(dt);
       this._seedsFill(false);
-      // game_tick temporarily substitutes 32 for GS_SAUCER_OMEGA_MAX
-      // around rivals_step. Its stamina calculation sees that same value.
       const firstEvent = this.events.length;
-      this._rivals(dt, 32);
+      this._rivals(dt);
       if (this.events.some((e, i) => i >= firstEvent && e.type === 'bump')) return;
       this._recover();
       if (!this.slowCd && this.omega > mul(0.68, OMEGA_MAX) && this.events.some(e => e.type === 'nearmiss')) {
@@ -637,10 +644,10 @@ export class Sim {
       this.omega = clamp(this.omega, 2.2, wMax);
     }
 
-    // Side rolls and the first two recoil steps retain their entire
+    // Side rolls and the first recoil step retain their entire
     // radial impulse. Redline pressure overrides both, even in the air.
     const redline = f(this.omega) >= f(OMEGA100);
-    if (redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(0.61))) {
+    if (redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(1.175))) {
       const base = !redline && (p.h || p.vy) ? 0 : outward(this.omega);
       const min = sub(base, 3), W = held.has('W'), S = held.has('S');
       const target = Math.min(W === S ? base : W ? min : add(base, 3), 3.2);
@@ -1100,14 +1107,15 @@ export class Sim {
   _spawnRival(v) {
     bindEnemy(v, v.ai);
     const bits = trackRandom(this.tick, Math.imul(v.i, 0x85ebca6b), this.rivalSeed);
-    const spec = ENEMIES[v.ai];
+    const spec = ENEMIES[v.ai], spread = mul(bits & 255, 0.8 / 255);
     Object.assign(v, {
       state: 1, t: 0, r: ENTRY_RADIUS, h: 1.45, vy: div(sub(add(1.35, 1.45), 2 * f(1.45)), ENTRY_TIME),
       speed: 0, stride: 0, gap: 0, flight: null, tumbleTilt: null,
-      a: add(spec.speed < 0 ? 1.45 : 1.15, mul(bits & 255, 0.8 / 255)),
+      a: PASSING.has(v.ai) ? orbit(this.p.a, add(.65, mul(spread, .5))) : add(1.15, spread),
       lane: add(MIN_TRACK, mul((bits >>> 8) & 255, 0.010)),
       spin: 0, meleeT: 0, hand: 0, invuln: 0, lastWave: null,
-      fireCd: spec.fire ? add(spec.fire, 1.1) : spec.melee || 0, shotsLeft: 0, shotCd: 0,
+      fireCd: spec.fire ? mul(add(spec.fire, 1.1), this.stage === 7 ? .30 : 1) : spec.melee || 0,
+      shotsLeft: 0, shotCd: 0,
     });
     this.emit('rivalHop');
   }
@@ -1169,32 +1177,27 @@ export class Sim {
       case 12:
         v.r = add(v.r, clamp(sub(this.p.r, v.r), -0.0092, 0.0092));
         break;
-      case 13:
-        if (Math.abs(shortArc(sub(this.p.a, v.a))) <= f(1.10)) speed = 0.42;
-        break;
       case 15:
         if (v.fireCd <= f(0.85)) speed = 0;
         break;
       case 16: break; // fixed-speed convoy
     }
     if ([3, 7, 8, 10, 11, 12].includes(v.ai)) v.r = clamp(v.r, MIN_TRACK, RIVAL_RIM);
-    speed = mul(spec.speed, speed);
-    if (!this.fail && this.omega > 0 && [5, 6, 11, 12, 13].includes(v.ai)) {
-      // Forward is decreasing angle. Compare both actors at the start of
-      // the tick and control the gap relative to the moving dish.
-      const d = shortArc(sub(v.a, this.p.a)), step = this.p.angleStep ?? 0;
-      const playerRate = div(step, dt), pace = sub(this.omega, playerRate);
-      const cruise = this.driftHot || pace >= f(OMEGA50);
-      if (cruise || Math.abs(d) <= f(1.10) || v.speed < 0) {
-        const hold = cruise ? 1 : Math.max(0, add(1, mul(sub(pace, OMEGA50), .40)));
-        const gap = v.ai === 12 ? .61 : v.ai === 13 ? .70 : sub(.86, mul(.14, speed));
-        const correction = mul(6, shortArc(sub(mul(hold, gap), add(d, step))));
-        const limit = add(1.80, mul(.50, speed));
-        speed = add(playerRate, clamp(correction, -limit, limit));
+    if (PASSING.has(v.ai)) {
+      const step = this.p.angleStep ?? 0;
+      const gap = shortArc(add(sub(v.a, this.p.a), step));
+      if (v.ai === 13 && Math.abs(gap) <= f(1.10)) speed = .42;
+      speed = mul(spec.speed, speed);
+      if (!this.fail) {
+        // Positive gaps trail the player. Only RPM reverses a pass.
+        const delta = sub(this.omega, 8.901179185);
+        const gain = add(.78, mul(.30, Math.abs(speed)));
+        let relative = mul(div(delta, add(Math.abs(delta), 2.617993878)), gain);
+        if (mul(gap, relative) > 0) relative = mul(relative, clamp(sub(2.5, Math.abs(gap)), 0, 1));
+        const target = add(div(step, dt), relative);
+        speed = add(v.speed, clamp(sub(target, v.speed), -f(.24), f(.24)));
       }
-      const accel = f(this.attack === ATK.DASH ? 1.80 : .24);
-      speed = add(v.speed, clamp(sub(speed, v.speed), -accel, accel));
-    }
+    } else speed = mul(spec.speed, speed);
     v.speed = speed;
     const stride = add(0.28, mul(0.39, Math.abs(v.speed)));
     v.stride = orbit(v.stride, spec.noScore ? stride * 0.5 : stride);
@@ -1312,9 +1315,9 @@ export class Sim {
       const P = q.world;
       const shattered = wave && add(sq(sub(P[0], wave.x)), sq(sub(P[2], wave.z))) <= sq(wave.r);
       const d2 = add(this._trackGap(q.a, q.r, q.av, dt), sq(sub(sub(q.h, p.h), 0.20)));
-      if (shattered || d2 <= f(cannon ? 0.1024 : 0.0676)) {
+      if (shattered || d2 <= f(cannon ? 0.09 : 0.0676)) {
         if (shattered || this.attack === ATK.CHARGE) this._emitAt(P, 0x03ffbe42, 7);
-        else if (!this.bonkCd && !this.fail) {
+        else if (q.age >= 18 && !this.bonkCd && !this.fail) {
           this._bonk(null, P);
           if (this.fail) {
             // A fatal contact exits rivals_step before advancing any later slots.
@@ -1342,7 +1345,7 @@ export class Sim {
       if (v.state === 0) {
         if (this.fail) continue;
         if (v.next === null) {
-          v.next = sub(add(this.survive, 3), mul(1.4, diff));
+          v.next = sub(add(this.survive, RESPAWN[STAGE_PACE[this.stage]]), mul(1.4, diff));
           continue;
         }
         if (f(this.survive) < f(v.next)) continue;
@@ -1518,14 +1521,12 @@ export class Sim {
   }
   _bonk(v, point = v ? rivalPosition(rivalCars(v).at(-1), this.tilt) : this.playerPos()) {
     const p = this.p;
-    this.bonkCd = 0.65; this.flash = 0.65; this.shake = 0.45; this.hits++; this.combo = 1; this.hist = []; this.comboTimer = 0;
+    this.bonkCd = 1.20; this.flash = 0.65; this.shake = 0.45; this.hits++; this.combo = 1; this.hist = []; this.comboTimer = 0;
     this.comboPop = 0; this.lastKo = 2;
     this.score = Math.max(0, this.score - 2500);
     this._dropSeed(true);
-    // game_tick grants a .05 credit above .64, which rivals_step cancels
-    // before applying .34 damage. Keep both single-precision roundings.
-    p.vr = 4.8;
-    p.stability = f(p.stability) <= f(.64) ? 0 : sub(sub(add(p.stability, .05), .05), .34);
+    p.vr = Math.min(1.80, mul(4, sub(SAUCER_R, p.r)));
+    p.stability = f(p.stability) <= f(.55) ? 0 : sub(p.stability, .30);
     this.omega = Math.max(2.2, mul(this.omega, .70));
     if (v && !ENEMIES[v.ai].train) this._knock(v, 2.9, 2.8);
     this._strike(point, p.stability ? 0x06ff6a22 : 0x08ff3479);
@@ -1738,7 +1739,8 @@ export class Sim {
           this.setCaption('CLOSE CALL! +500', 0.72); this.emit('nearmiss');
         } else if (this.bonkCd <= 0) {
           this.score = Math.max(0, this.score - 2000); this.comboTimer = this.comboPop = 0; this.hits++; this.combo = 1; this.hist = [];
-          p.vr = 3.10; this.bonkCd = 0.65; this.flash = 0.65; this.shake = 0.42; o.active = false;
+          p.vr = Math.min(1.60, mul(4, sub(SAUCER_R, p.r)));
+          this.bonkCd = 1.20; this.flash = 0.65; this.shake = 0.42; o.active = false;
           this.setCaption('BONK! -2000', 0.72); this.emit('bump');
           this._strike(o.pos, 0x06ff6a22, true);
         }
@@ -1776,7 +1778,7 @@ export class Sim {
 
 export function rankFor(score, hits) {
   if (score >= 26000 && hits === 0) return 'S';
-  if (score >= 19000 && hits <= 1) return 'A';
-  if (score >= 7500 && hits <= 3) return 'B';
+  if (score >= 17500 && hits <= 1) return 'A';
+  if (score >= 6500 && hits <= 4) return 'B';
   return 'C';
 }

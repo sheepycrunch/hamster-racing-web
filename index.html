@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07080d">
   <title>THE HAMSTER DUMPSTER</title>
   <meta property="og:title" content="THE HAMSTER DUMPSTER">
   <meta property="og:image" content="./preview.png">
@@ -10,26 +11,95 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <main class="wrap">
-    <div class="screen-wrap" id="drop">
-      <canvas id="screen" width="320" height="240" tabindex="0" aria-label="THE HAMSTER DUMPSTER"></canvas>
-      <div class="overlay" id="overlay">
-        <p id="status">LOADING…</p>
-        <div class="bar-wrap" id="barWrap"><div class="bar-fill" id="barFill"></div></div>
-        <p class="hint" id="hint"></p>
-        <label class="file-btn" id="fileBtn" hidden>
-          OPEN HAMSTER.HPK<input type="file" id="file" accept=".hpk">
-        </label>
+  <main id="drop" data-mode="pc">
+    <canvas id="screen" width="320" height="240" tabindex="0" aria-label="THE HAMSTER DUMPSTER" hidden></canvas>
+
+    <section id="overlay" aria-labelledby="title">
+      <h1 id="title" aria-label="THE HAMSTER DUMPSTER">
+        <canvas id="logo" width="152" height="38" aria-hidden="true">THE HAMSTER DUMPSTER</canvas>
+      </h1>
+      <div class="panel">
+        <div class="row">
+          <label class="heading" for="vol">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M1 5h3l4-4v14l-4-4H1zM10 5h1v1h1v4h-1v1h-1zM12 2h1v1h1v2h1v6h-1v2h-1v1h-1v-2h1v-2h1V6h-1V4h-1z"/>
+            </svg>
+            VOLUME
+          </label>
+          <output id="percent" for="vol">0%</output>
+        </div>
+        <p class="advice">0%에서 천천히 올려 편한 음량을 찾으세요.</p>
+        <input id="vol" type="range" min="0" max="100" value="0" autocomplete="off"
+               aria-label="게임 음량" aria-describedby="soundStatus" disabled>
+        <div class="ticks" aria-hidden="true"><span>0%</span><span>25</span><span>50</span><span>75</span><span>100%</span></div>
+        <p id="soundStatus" role="status">볼륨을 올리면 테스트음이 반복됩니다.</p>
+
+        <div class="row mode">
+          <span class="heading" id="controlsLabel">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path fill-rule="evenodd" d="M3 3h10v1h1v2h1v7h-3v-1h-1v-1H5v1H4v1H1V6h1V4h1zM4 5v2H2.5v1.5H4V10h1.5V8.5H7V7H5.5V5zM11 5h2v2h-2zM9 8h2v2H9z"/>
+            </svg>
+            CONTROLS
+          </span>
+          <span id="modeInfo">자동 감지</span>
+          <div class="selector" role="group" aria-labelledby="controlsLabel" aria-describedby="modeInfo">
+            <button type="button" data-mode-option="pc" aria-pressed="true">PC</button>
+            <button type="button" data-mode-option="mobile" aria-pressed="false">MOBILE</button>
+          </div>
+        </div>
+        <p class="summary">
+          <span class="pc-only">WASD / 방향키 · SPACE · C (SHOP) · R · ESC</span>
+          <span class="mobile-only">좌측 패드 이동·드리프트·스핀 · <span class="rightKeys">우측 JUMP / DASH</span></span>
+        </p>
+
+        <button id="start" type="button" disabled>
+          <span id="status">LOADING HPAK...</span>
+        </button>
+        <p id="hint" role="alert" hidden></p>
+        <label id="fileBtn" hidden>HAMSTER.HPK 열기<input type="file" id="file" accept=".hpk"></label>
       </div>
-    </div>
-    <div class="bar">
-      <span class="keys"><kbd>D</kbd> RUN · <kbd>A</kbd> BRAKE · <kbd>W</kbd>/<kbd>S</kbd> STEER · <kbd>SPACE</kbd> JUMP · <kbd>C</kbd> SHOP · <kbd>R</kbd> RETRY · <kbd>ESC</kbd> BACK</span>
-      <span class="ctl">
-        <button id="fsBtn" type="button">FULL</button>
-        <button id="mute" type="button" aria-pressed="false">SND</button>
-        <input id="vol" type="range" min="0" max="100" value="100" aria-label="volume">
-        <span id="fps" class="fps"></span>
-      </span>
+    </section>
+
+    <div id="deck" hidden>
+      <div id="mobileControls" class="mobile-only">
+        <div class="utilities">
+          <button type="button" data-key="ESC">BACK</button>
+          <button type="button" data-key="C">SHOP</button>
+          <button type="button" data-key="R">RETRY</button>
+        </div>
+        <div data-pad role="group" aria-label="이동 패드">
+          <span data-dir="W">W</span>
+          <span data-dir="A">A</span>
+          <span data-dir="S">S</span>
+          <span data-dir="D">D</span>
+        </div>
+        <div class="actions">
+          <button type="button" data-key="D">DASH<small>RUN<span> · D</span></small></button>
+          <button type="button" data-key="SPACE">JUMP<small>OK<span> · SPACE</span></small></button>
+        </div>
+      </div>
+
+      <div class="tools">
+        <button type="button" id="volBtn" aria-label="볼륨 조절" aria-controls="volumePanel" aria-expanded="false" title="볼륨 조절">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M1 5h3l4-4v14l-4-4H1z"/>
+            <path class="on" d="M10 5h1v1h1v4h-1v1h-1zM12 2h1v1h1v2h1v6h-1v2h-1v1h-1v-2h1v-2h1V6h-1V4h-1z"/>
+            <path class="off" d="M10 5h1v1h1v1h1V6h1V5h1v2h-1v2h1v2h-1v-1h-1V9h-1v1h-1v1h-1V9h1V7h-1z"/>
+          </svg>
+          <span id="volReadout">0%</span>
+        </button>
+        <button type="button" id="fsBtn" title="전체화면" aria-label="전체화면">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path class="expand" d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/>
+            <path class="shrink" d="M4 1h2v5H1V4h3zM10 1h2v3h3v2h-5zM1 10h5v5H4v-3H1zM10 10h5v2h-3v3h-2z"/>
+          </svg>
+          <span>FULLSCREEN</span>
+        </button>
+        <div id="volumePanel" hidden>
+          <button type="button" id="mute" aria-pressed="false">MUTE</button>
+          <input type="range" id="gameVol" min="0" max="100" value="0" autocomplete="off" aria-label="게임 음량">
+        </div>
+      </div>
     </div>
   </main>
   <script type="module" src="src/main.js"></script>

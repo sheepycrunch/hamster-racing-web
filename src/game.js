@@ -5,7 +5,7 @@ import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, clamp, smooth, t
 import { currentStorage, loadSave, SAVE_KEY } from './save.js';
 import { Dialogue, SHOT } from './dialogue.js';
 import { SFX } from './audio.js';
-import { HUD_FONT } from './font.js';
+import { buildLogoMask, LOGO_INK } from './font.js';
 import { STAGES, TUTORIAL_STAGE, WARDROBE, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
   hamsterRig, hamsterModel, drawHamster, drawGameOver, TEX } from './scene.js';
 
@@ -1435,30 +1435,5 @@ const LOGO_SIZE = [512, 422, 338, 256];
 const LOGO_ZOOM = [0,-7,0,3,1,0,0,0,-2,-6,-14,-31], LOGO_KICK = [2,-1,0,1,0,0,0,0,0,0,0,0];
 const LOGO_TRAIL = [112,96,78,63,48,40,32,25,20,16,12,8];
 const rgb = color => [color >> 16, (color >> 8) & 255, color & 255];
-const LOGO_INK = [0,0x873345,0x381c30,0xfffdeb,0xfff5cd,0xffdf9a,0xffc06d,0xffed72,0xffc534,0xff9a29,0xff6536].map(rgb);
 const LOGO_GHOST = [0,0x6a2235,0xf48445,0x983845,0x86293b,0x742033,0x60192d,0xc14f28,0xad3923,0x942235,0x7d1427].map(rgb);
 const LOGO_FLASH = LOGO_INK.map(c => c.map(v => (v + 256) >> 1));
-
-function buildLogoMask() {
-  const w = 152, h = 38, m = new Uint8Array(w * h);
-  const put = (str, x0, y0, sx, base) => {
-    for (let i = 0; i < str.length; i++) {
-      const g = (str.charCodeAt(i) - 32) * 8;
-      for (let row = 0; row < 7; row++) for (let bit = 0; bit < 6; bit++) {
-        if (!(HUD_FONT[g + row] & (0x80 >> bit))) continue;
-        const shade = row >> 1;
-        const off = (y0 + 2 * row) * w + x0 + (i * 6 + bit) * sx - shade;
-        m.fill(base + shade, off, off + sx);
-        m.fill(base + shade, off + w, off + w + sx);
-      }
-    }
-  };
-  put('THE HAMSTER', 13, 2, 2, 3);
-  put('DUMPSTER', 7, 19, 3, 7);
-  for (let i = w; i < (h - 1) * w; i++) {
-    if (m[i] >= 3) continue;
-    if (m[i-1] >= 3 || m[i+1] >= 3 || m[i-w] >= 3 || m[i+w] >= 3) m[i] = 2;
-    else if (m[i-2*w] >= 3 || m[i-3*w] >= 3) m[i] = 1;
-  }
-  return m;
-}

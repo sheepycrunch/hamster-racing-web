@@ -249,6 +249,38 @@ function readState(view, o) {
   };
 }
 
+// Anchor a new ramp at the current level even if a slider drag interrupted the
+// last one. A finite ramp reaches digital silence before a source is stopped.
+function fadeTo(param, target, now) {
+  const end = now + 0.012;
+  const current = param.value;
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(current, now);
+  param.linearRampToValueAtTime(target, end);
+  return end;
+}
+
+function titlePreview(ctx, sound) {
+  // Two beats at 168 BPM. Leave 517 samples before the downbeat at 252000.
+  const first = 251483, length = 15750, overlap = 441;
+  if (!sound?.loop || sound.rate !== AUDIO_RATE || !sound.pcm || sound.pcm.length < first + length) return null;
+  const pcm = sound.pcm;
+  // At unity this passage measures -15.23 LUFS, matching the loud title
+  // announcement (-15.18 LUFS after its 3840/4096 mix gain).
+  const scale = pcm instanceof Int16Array ? 1 / 32768 : 1;
+  const buffer = ctx.createBuffer(1, length, AUDIO_RATE);
+  const out = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) out[i] = pcm[first + i] * scale;
+  // Crossfade the last 20 ms into the original lead-in, keeping the beat
+  // period intact and making the two samples at the wrap actual neighbours.
+  for (let i = 0; i < overlap; i++) {
+    const j = length - overlap + i;
+    const w = (1 - Math.cos(Math.PI * i / (overlap - 1))) / 2;
+    out[j] = (pcm[first + j] * (1 - w) + pcm[first - overlap + i] * w) * scale;
+  }
+  return buffer;
+}
+
 export class AudioEngine {
   constructor(pack) {
     this.pack = pack;
@@ -256,6 +288,9 @@ export class AudioEngine {
     this.ctx = null;
     this.volume = 1;
     this.muted = false;
+    this.preview = null;
+    this.previewBuffer = null;
+    this.previewEnd = 0;
     this.ends = [];
     this.prime = true;
     this.half = 0;
@@ -266,6 +301,7 @@ export class AudioEngine {
   }
 
   get ready() { return this.ctx?.state === 'running'; }
+  get masterGain() { return this.volume; }
 
   unlock() {
     if (!this.ctx) {
@@ -277,20 +313,59 @@ export class AudioEngine {
         catch { return false; }
       }
       this.master = this.ctx.createGain();
-      this.master.gain.value = this.muted ? 0 : this.volume;
+      this.master.gain.value = this.muted ? 0 : this.masterGain;
       this.master.connect(this.ctx.destination);
       this.ends.length = 0; // the device clock replaces the headless clock
       this.prime = true;
       this.half = 0;
     }
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
+      this.ctx.resume()?.catch(() => {}); // Retry on the next gesture if the device is unavailable.
+    }
     return true;
   }
 
-  setVolume(v) { this.volume = v; this.applyVolume(); }
+  setMasterGain(linear) {
+    const gain = Number.isFinite(linear) ? Math.max(0, Math.min(1, linear)) : 0;
+    if (gain === this.volume) return;
+    this.volume = gain;
+    this.applyVolume();
+  }
+  setVolume(v) { this.setMasterGain(v); }
   setMuted(m) { this.muted = m; this.applyVolume(); }
   applyVolume() {
-    if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+    if (this.master) fadeTo(this.master.gain, this.muted ? 0 : this.masterGain, this.ctx.currentTime);
+  }
+
+  // The device clock can still be suspended while unlock() waits for resume().
+  // No game events, mixer voices or FIFO headers are needed for this loop.
+  startPreview() {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state === 'closed' || this.muted || !this.masterGain) return false;
+    if (this.preview) return true;
+    this.previewBuffer ??= titlePreview(ctx, this.pack.sfx[SFX.BGM_TITLE]);
+    if (!this.previewBuffer) return false;
+    const source = ctx.createBufferSource();
+    const envelope = ctx.createGain();
+    source.buffer = this.previewBuffer;
+    source.loop = true;
+    source.connect(envelope);
+    envelope.connect(this.master);
+    source.onended = () => { source.disconnect(); envelope.disconnect(); };
+    const start = Math.max(ctx.currentTime, this.previewEnd);
+    envelope.gain.value = 0;
+    fadeTo(envelope.gain, 1, start);
+    source.start(start);
+    this.preview = { source, envelope };
+    return true;
+  }
+
+  stopPreview() {
+    if (!this.preview) return;
+    const { source, envelope } = this.preview;
+    this.preview = null;
+    this.previewEnd = fadeTo(envelope.gain, 0, this.ctx.currentTime);
+    source.stop(this.previewEnd);
   }
 
   submit(pcm, first) {
