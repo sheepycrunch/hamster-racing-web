@@ -1,8 +1,8 @@
 // Portable game_tick and raster_render_frame. Win32 presentation, input,
 // persistence and audio output stay in the browser host. No renderer readback
 // or native process is used by this module, including for headless captures.
-import { abi, engine, layout } from './engine_data.js?v=6d5f8bdd';
-import { TOTAL_ASSETS } from './hpk.js?v=6d5f8bdd';
+import { abi, engine, layout } from './engine_data.js?v=04a51bc0';
+import { TOTAL_ASSETS } from './hpk.js?v=04a51bc0';
 
 export { abi };
 const { gs, fb, zb, heap } = layout;
@@ -10,16 +10,23 @@ const slots = [abi.GS_PTR_MESHES, abi.GS_PTR_TEXTURES, abi.GS_PTR_SFX];
 const count = abi.FB_WIDTH * abi.FB_HEIGHT;
 let modulePromise;
 
-export async function createCore(pack, seed = () => Math.random() * 0x100000000) {
-  if (pack.loaded !== TOTAL_ASSETS || pack.errors.length) throw new Error('Incomplete v21 HPAK');
+export async function prepareCore() {
   if (!modulePromise) {
     const bytes = Uint8Array.from(atob(engine), c => c.charCodeAt(0));
     modulePromise = WebAssembly.compile(bytes);
   }
-  const { exports } = new WebAssembly.Instance(await modulePromise, {
-    env: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2, seed },
-  });
-  return new Core(exports, pack);
+  const module = await modulePromise;
+  return (pack, seed = () => Math.random() * 0x100000000) => {
+    if (pack.loaded !== TOTAL_ASSETS || pack.errors.length) throw new Error('Incomplete v21 HPAK');
+    const { exports } = new WebAssembly.Instance(module, {
+      env: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2, seed },
+    });
+    return new Core(exports, pack);
+  };
+}
+
+export async function createCore(pack, seed) {
+  return (await prepareCore())(pack, seed);
 }
 
 class Core {

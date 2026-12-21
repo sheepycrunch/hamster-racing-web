@@ -1,15 +1,17 @@
 // Inspectable JS state machine for component tests. main.js, preview.mjs
 // and the comparison tools use the shared ASM implementation in runtime.js.
-import { W, H, m4, lerp } from './renderer.js?v=6d5f8bdd';
-import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU } from './sim.js?v=6d5f8bdd';
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=6d5f8bdd';
-import { Dialogue, SHOT } from './dialogue.js?v=6d5f8bdd';
-import { STORY } from './story_data.js?v=6d5f8bdd';
-import { SFX } from './audio.js?v=6d5f8bdd';
-import { buildLogoMask, LOGO_INK } from './font.js?v=6d5f8bdd';
+import { W, H, m4, lerp } from './renderer.js?v=04a51bc0';
+import { abi as A, prepareCore } from './core.js?v=04a51bc0';
+import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU } from './sim.js?v=04a51bc0';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=04a51bc0';
+import { Dialogue, SHOT } from './dialogue.js?v=04a51bc0';
+import { STORY } from './story_data.js?v=04a51bc0';
+import { SFX } from './audio.js?v=04a51bc0';
+import { buildLogoMask, LOGO_INK } from './font.js?v=04a51bc0';
 import { STAGES, TUTORIAL_STAGE, WARDROBE, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
-  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=6d5f8bdd';
+  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=04a51bc0';
 
+const makePreview = await prepareCore();
 const C = { INK: [0x10, 0x0f, 0x1b], CREAM: [0xff, 0xf4, 0xd1], MINT: [0x67, 0xff, 0xac], GOLD: [0xff, 0xdb, 0x56],
   AMBER: [0xff, 0xb7, 0x69],
   ORANGE: [0xff, 0x8a, 0x37], CORAL: [0xff, 0x4e, 0x45], LILAC: [0xca, 0xb9, 0xef], ICE: [0x8d, 0xe4, 0xff], WHITE: [255, 255, 255] };
@@ -25,14 +27,14 @@ const BOSS_VIEW = { eye: [0, 5.45, -8.10], tgt: [0, 1.95, 0], fov: 1.05, shake: 
 const SLAM_AT = 372, SHINE_AT = 411, HOLD_AT = 444, PAN_AT = 504, TITLE_AT = 576;
 const SHOP_ROOT = ['TALK', 'CUSTOMIZE', 'UPGRADE', 'EXIT'];
 const UPGRADES = [
-  { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 60, cmd: 'CMD: D + D (DOUBLE TAP)', effect: '5X SPEED BURST + SMASH RIVALS' },
-  { bit: SKILL.ROLL, name: 'FORWARD ROLL', price: 100, cmd: 'CMD: LAND + D (0.15S)', effect: 'CURLED LANDING ROLL + SMASH (+160)' },
-  { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 160, cmd: 'CMD: A + SPACE', effect: 'REVERSE FLIP DODGE (+220)' },
-  { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 240, cmd: 'CMD: W/S TAP + SPACE', effect: 'LATERAL LANE ROLL JUMP (+200)' },
-  { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 340, cmd: 'CMD: DASH + SPACE', effect: 'CHAIN: DASH -> FRONT FLIP (+250)' },
-  { bit: SKILL.DRIFT, name: 'HOT DRIFT', price: 460, cmd: 'CMD: A-W-A / W-A-W PUMP', effect: 'FLAME SLIDE + SMASH RIVALS (+180)' },
-  { bit: SKILL.SPIN_CHARGE, name: 'SPIN CHARGE', short: 'SPIN', price: 640, cmd: 'CMD: WASD CIRCLE', effect: 'GROUND SPARK SPIN ATTACK (+120)' },
-  { bit: SKILL.AXEL, req: SKILL.SPIN_CHARGE, name: 'TRIPLE AXEL', price: 900, cmd: 'CMD: SPIN CHARGE + SPACE', effect: 'CHAIN: SPIN -> SHOCKWAVE (+600)' },
+  { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 25, cmd: 'CMD: D + D (DOUBLE TAP)', effect: '5X SPEED BURST + SMASH RIVALS' },
+  { bit: SKILL.ROLL, name: 'FORWARD ROLL', price: 30, cmd: 'CMD: LAND + D (0.15S)', effect: 'CURLED LANDING ROLL + SMASH (+160)' },
+  { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 35, cmd: 'CMD: A + SPACE', effect: 'REVERSE FLIP DODGE (+220)' },
+  { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 40, cmd: 'CMD: W/S TAP + SPACE', effect: 'LATERAL LANE ROLL JUMP (+200)' },
+  { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 45, cmd: 'CMD: DASH + SPACE', effect: 'CHAIN: DASH -> FRONT FLIP (+250)' },
+  { bit: SKILL.DRIFT, name: 'HOT DRIFT', price: 55, cmd: 'CMD: A-W-A / W-A-W PUMP', effect: 'FLAME SLIDE + SMASH RIVALS (+180)' },
+  { bit: SKILL.SPIN_CHARGE, name: 'SPIN CHARGE', short: 'SPIN', price: 65, cmd: 'CMD: WASD CIRCLE', effect: 'GROUND SPARK SPIN ATTACK (+120)' },
+  { bit: SKILL.AXEL, req: SKILL.SPIN_CHARGE, name: 'TRIPLE AXEL', price: 80, cmd: 'CMD: SPIN CHARGE + SPACE', effect: 'CHAIN: SPIN -> SHOCKWAVE (+600)' },
 ];
 function missingSkill(skill, skills) {
   if (!skill.req || (skills & skill.req)) return null;
@@ -216,6 +218,17 @@ export class Game {
   tick(dt = 1 / 60) {
     const inp = this.input.frame();
     this.ticks++;
+    if (this.state === STATE.SHOP && this.shop.menu === 'demo') {
+      const s = this.shop;
+      s.demoTick = (s.demoTick + 1) % A.DEMO_TICKS;
+      if (s.guard) --s.guard;
+      if (!s.guard && (inp.edge.has('SPACE') || inp.edge.has('ESC'))) {
+        s.menu = 'upgrade';
+        this.cue('step');
+      }
+      this.music();
+      return;
+    }
     this.st++;
     this.t = dt === 1 / HZ ? this.st / HZ : this.t + dt;
     const e = inp.edge;
@@ -586,10 +599,13 @@ export class Game {
     const sv = this.save;
     if (S.menu === 'upgrade') {
       const skill = UPGRADES[S.upgrade];
-      if ((sv.skills & skill.bit) || missingSkill(skill, sv.skills) || sv.seeds < skill.price) {
+      const first = !(sv.skills & skill.bit);
+      if (first && (missingSkill(skill, sv.skills) || sv.seeds < skill.price)) {
         this.cue('bump');
         return;
       }
+      Object.assign(S, { menu: 'demo', demoSkill: S.upgrade, demoFirst: first, demoTick: 0, guard: A.DEMO_GUARD_TICKS });
+      if (!first) { this.cue('step'); return; }
       sv.seeds -= skill.price; sv.skills |= skill.bit; this.cue('fanfare');
     } else {
       const key = S.tab ? 'costume' : 'coat', mask = 1 << S.item;
@@ -1103,6 +1119,28 @@ export class Game {
   // ---------------- shop render ----------------
   renderShop() {
     const r = this.r, S = this.shop, t = this.ticks / 60;
+    if (S.menu === 'demo') {
+      // Render the same command tape as the shipping runtime. Keep its
+      // throwaway GS independent of the inspector's save and simulation.
+      const g = this.preview ??= makePreview(this.pack, () => 1);
+      g.set(A.GS_STATE, A.STATE_SHOP);
+      g.set(A.GS_SHOP_MENU, A.SHOP_MENU_DEMO);
+      g.set(A.GS_SHOP_CAM_SHOT, SHOT.CUSTOMIZE_ORBIT);
+      g.set(A.GS_PLR_POSE, A.POSE_TITLE_TWISTED);
+      g.setFloat(A.GS_STATE_TIMER, this.t);
+      this.cam.eye.forEach((v, i) => g.setFloat(A.GS_CAM_X + 4*i, v));
+      this.cam.tgt.forEach((v, i) => g.setFloat(A.GS_CAM_TARGET_X + 4*i, v));
+      g.setFloat(A.GS_CAM_FOV, this.cam.fov);
+      g.set(A.GS_DEMO_SKILL, S.demoSkill);
+      g.set(A.GS_DEMO_FIRST, +S.demoFirst);
+      g.set(A.GS_DEMO_TICK, S.demoTick);
+      g.set(A.GS_DEMO_GUARD, S.guard);
+      g.set(A.GS_EQUIP_COAT, this.save.coat);
+      g.set(A.GS_EQUIP_COSTUME, this.save.costume);
+      g.set(A.GS_EQUIP_HATS, this.save.equip);
+      r.fb.set(g.render());
+      return;
+    }
     r.setLight('shop');
     const shot = S.menu === 'talk' ? this.dialogue.shot : S.menu === 'root' ? SHOT.WIDE_COUNTER : SHOT.CUSTOMIZE_ORBIT;
     let eye, tgt, fov;
@@ -1193,7 +1231,7 @@ export class Game {
     const skill = UPGRADES[cur], owned = skills & skill.bit, need = missingSkill(skill, skills);
     banner(r, skill.cmd, 168, C.ICE, 2);
     r.center(skill.effect, 194, C.CREAM);
-    const hint = owned ? '[SPACE] OWNED' : need ? 'NEED ' + need.name : '[SPACE] UNLOCK';
+    const hint = owned ? '[SPACE] DEMO' : need ? 'NEED ' + need.name : '[SPACE] UNLOCK';
     hudText(r, '[W/S] SELECT', 22, 222, C.ICE);
     hudText(r, hint, (W - r.textW(hint)) / 2, 222, owned ? C.MINT : need ? C.AMBER : C.GOLD);
     hudText(r, '[ESC] BACK', 238, 222, C.ICE);

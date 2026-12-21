@@ -8,7 +8,8 @@ export const TILT = 0.28, SAUCER_R = 4.2, TAU = Math.PI * 2, HOME = Math.PI * 1.
 export const BOWL_CUP_COEFF = 0.060, CUP_SLOPE = 2 * BOWL_CUP_COEFF, CRUISE_RADIUS = 2.25;
 export const ROUND_TICKS = 1800, ROUND_SECONDS = ROUND_TICKS / 60;
 const BONK_SECONDS = 1, SURGE_CURVE = [0, 1.25, 2, 2.5, 4, 0, .5, 4.5, 3];
-const ENTRY_RADIUS = 4.65, ENTRY_TIME = 1.15, MIN_TRACK = 1.05, RIVAL_RIM = 3.85;
+const RIM_TICKS = 90, RIM_SAFE = 3.75, RIM_DRAG = 0.95;
+const ENTRY_RADIUS = 4.65, ENTRY_TIME = 1, MIN_TRACK = 1.05, RIVAL_RIM = 3.85;
 // Match the single-precision accumulator and comparisons in the x64 engine.
 // A rounding difference of one frame can change a pickup, burst or near miss.
 const f = Math.fround;
@@ -44,7 +45,7 @@ export const RFLAG = Object.freeze({ REVERSE: 1, NO_SCORE: 2, BIPED: 4, HANDSTAN
 export const ENEMIES = Object.freeze([
   // name           skin scale   rad/s  stamina (seconds at 1x drain), attack and rig
   ['QUAD_RUNNER',    3, 1.00,  0.88,  9.6],
-  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 1.90, burst: 3, interval: 0.18 }],
+  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 1.71, burst: 3, interval: 0.162 }],
   ['BIPED_RUNNER',   5, 1.00,  1.40,  8.6, { biped: true }],
   ['BOXER',         32, 1.02,  0.98,  9.4, { biped: true, melee: 0.46, duration: 0.22, reach: 0.40 }],
   ['CLEAVER',       33, 1.04,  0.78,  9.4, { biped: true, melee: 0.66, duration: 0.30, reach: 0.42 }],
@@ -55,10 +56,10 @@ export const ENEMIES = Object.freeze([
   ['HANDSTAND',     38, 1.00,  1.15,  9.0, { handstand: true }],
   ['SCOOTER',       40, 1.10, -1.05,  5.6],
   ['MOTORCYCLE',    41, 1.14,  1.90,  6.3, {}],
-  ['MINICAR_PISTOL',42, 1.12,  1.00,  6.5, { fire: 1.50 }],
-  ['KEICAR_SMG',    43, 1.18,  1.30,  6.6, { fire: 1.85, burst: 3, interval: 0.135 }],
-  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 2.15, burst: 4, interval: 0.105 }],
-  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.40, cannon: true }],
+  ['MINICAR_PISTOL',42, 1.12,  1.00,  6.5, { fire: 1.35 }],
+  ['KEICAR_SMG',    43, 1.18,  1.30,  6.6, { fire: 1.665, burst: 3, interval: 0.1215 }],
+  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 1.935, burst: 4, interval: 0.094 }],
+  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.16, cannon: true }],
   ['TRAIN_3CAR',    46, 1.14,  0.72, 11.0, { train: true, hp: 3 }],
 ].map(([name, skin, scale, speed, stamina, options = {}], ai) => Object.freeze({
   name, skin, scale, speed, stamina, prop: ai < 10 ? 22 + ai : 44 + ai, ...options,
@@ -67,6 +68,7 @@ export const ENEMIES = Object.freeze([
 })));
 const PASSING = new Set([5, 6, 7, 10, 11, 12, 13]);
 const STAGE_PACE = [0, 1, 2, 2, 3, 3, 3, 4];
+const SPAWN_SCALE = 0.86;
 const RESPAWN = [5.5, 5.0, 4.1, 3.3, 2.6];
 const ENTRY_TIMES = [
   [3.2, 7.2, 11.6, 16.3, 21.5, 26.5],
@@ -120,16 +122,17 @@ function trackRandom(tick, stream, variant) {
 // Boss orb score rows: radius, angular velocity (rad/s, independent of the saucer), lead (rad).
 export const BOSS_PATTERN = [[2.30, 1.63, 1.46], [3.40, -1.94, -1.67], [1.20, 2.08, 1.83], [2.30, -1.72, -1.52],
   [3.40, 2.26, 1.96], [1.20, -1.85, -1.73], [2.30, 2.19, 2.06], [3.40, -1.59, -1.43]];
-const BOSS_WAVES = [null, { every: 124, ttl: 354, speed: 1.0 }, { every: 100, ttl: 330, speed: 1.23 }, { every: 79, ttl: 310, speed: 1.48 }];
+const BOSS_WAVES = [null, { every: 112, ttl: 354, speed: 1.0 }, { every: 90, ttl: 330, speed: 1.23 }, { every: 71, ttl: 310, speed: 1.48 }];
 // claw_attack.inc: lane and side lock on the warning edge, not at contact.
 const SLAM = 1, SWEEP = 2, CLAP = 3;
 const CLAW_TIMES = [null, [39, 5], [36, 25], [42, 15]];
+const CLAW_BEAT = 173, CLAW_FAST = 153;
 const CLAW_SCORE = new Map([
   [SLAM, 1, 1.20], [SWEEP, 2, 2.25], [CLAP, 3, 3.40],
   [SLAM, 2, 3.40], [SWEEP, 1, 1.20], [CLAP, 3, 2.25],
-  [SLAM, 1, 2.25], [SWEEP, 2, 3.40], [CLAP, 3, 1.20], [SLAM, 2, 2.25],
+  [SLAM, 1, 2.25], [SWEEP, 2, 3.40], [CLAP, 3, 1.20], [SLAM, 2, 2.25], [SWEEP, 1, 1.20],
 ].map(([kind, side, radius], i) => {
-  const beat = i < 3 ? (i+1)*192 : 3*192 + (i-2)*170;
+  const beat = i < 3 ? (i+1)*CLAW_BEAT : 3*CLAW_BEAT + (i-2)*CLAW_FAST;
   const [warn, active] = CLAW_TIMES[kind];
   return [beat - warn - (kind === SLAM ? 0 : 12), { kind, side, radius, warn, active }];
 }));
@@ -241,7 +244,7 @@ function aimRound(q, tilt) {
   const da = shortArc(sub(q.aimA, q.a)), dr = sub(q.aimR, q.r);
   const arc = mul(da, add(q.r, q.aimR) * 0.5);
   const cannon = q.kind === 'cannon';
-  const flight = cannon ? f(1.25) : Math.max(f(0.80), div(Math.sqrt(add(sq(arc), sq(dr))), 3.45));
+  const flight = cannon ? f(1.25 / 1.10) : Math.max(f(.80 / 1.10), div(Math.sqrt(add(sq(arc), sq(dr))), 3.795));
   q.av = div(da, flight); q.vr = div(dr, flight);
   q.vy = cannon ? sub(mul(4.905, add(flight, 1 / 60)), div(sub(q.h, 0.20), flight)) : div(sub(0.22, q.h), flight);
   q.ttl = add(flight, 0.35);
@@ -281,11 +284,11 @@ function constrain(nodes) {
 }
 
 /** Radial push of the spinning bowl (motion in physics.asm). */
-export function outward(w, stage = 0, radialSpeed = 0) {
+export function outward(w, stage = 0, radialSpeed = 0, race = stage < 8) {
   const x = div(w, OMEGA100);
   const bend = add(SURGE_CURVE[stage], 2 * sq(clamp(radialSpeed, 0, 1)));
   const t = add(sub(x, .8), mul(bend, sq(Math.max(0, sub(x, 1.15)))));
-  return add(mul(.42, sq(x)), mul(4.12, ease(t)));
+  return add(mul(.42, sq(x)), mul(race ? 4.20 : 4.12, ease(t)));
 }
 export const gap2 = (a1, r1, a2, r2) => add(sq(sub(r1, r2)), mul(mul(sq(2 * sin(sub(a1, a2) / 2)), r2), r1));
 
@@ -331,7 +334,7 @@ export class Sim {
     this.events.length = 0;
     this.rng = new Rng(this.fxSeed);
     this.inputTick = 0; this.queuedJump = null; this.queuedAttack = ATK.NONE;
-    this.saucerAngle = 0; this.omega = 2.2; this.wobble = 0;
+    this.saucerAngle = 0; this.omega = 2.2; this.wobble = 0; this.rimGrace = 0;
     this.p = {
       a: HOME, r: CRUISE_RADIUS, vr: 0, h: 0, vy: 0, pose: POSE.RUN, yaw: Math.PI - HOME, pitch: 0, roll: 0,
       stride: 0, strideRate: 4, stability: 1, panic: 0, squash: 1, spinYaw: 0, sideSpin: 0,
@@ -351,7 +354,7 @@ export class Sim {
     this.shock = null;                // {x,y,z,r,t}
     this.enemyProjs = []; this.cases = []; this.muzzles = [];
     this.rosterCursor = 0;
-    this.rivals = ENTRY_TIMES[STAGE_PACE[this.stage]].map(rivalSlot);
+    this.rivals = ENTRY_TIMES[STAGE_PACE[this.stage]].map((t, i) => rivalSlot(mul(t, SPAWN_SCALE), i));
     this.caption = null; this.captionT = 0;
     this.slowmo = 1; this.slowT = 0; this.slowCd = 0;
     this.fail = null;                 // {kind:'spinout'|'eject', t, pos, vel, rot, spin}
@@ -394,14 +397,10 @@ export class Sim {
       if (!this.fail.over) this._failureShake();
       return;
     }
-    if (this.mode !== 'tutorial') {
-      // A pre-existing crossing beats even the final tick or a slow-mo hold.
-      if (f(this.p.r) > f(SAUCER_R)) {
-        this.bonkCd = countdown(this.bonkCd, dt);
-        this._failEject();
-        return;
-      }
-      const tick = this.boss ? ++this.boss.fight : this.tick;
+    // game_tick sends an existing crossing straight to physics, even on
+    // a held frame. That display tick doesn't advance the survival clock.
+    if (this.mode !== 'tutorial' && f(this.p.r) <= f(SAUCER_R)) {
+      const tick = this.boss ? ++this.boss.fight : Math.round(this.survive * 60) + 1;
       this.survive = Math.min(ROUND_TICKS, tick) / 60;
       if (tick >= ROUND_TICKS) {
         if (this.boss) this._bossEnd(false);
@@ -414,15 +413,17 @@ export class Sim {
       this.comboTimer = countdown(this.comboTimer, dt);
       if (!this.comboTimer) { this.combo = 1; this.hist.length = 0; }
       this.lastKo = (Math.round(this.lastKo * 60) + 1) / 60;
-      if (!simulate) {
+      const onLip = f(this.p.r) >= f(SAUCER_R);
+      if (!simulate && !(onLip && this.rimGrace >= RIM_TICKS - 1)) {
+        if (onLip) ++this.rimGrace;
         const pose = this.p.pose, sway = this.driftDir;
         this._sampleInput(inp, dt);
         if (pose !== this.p.pose || sway !== this.driftDir) this._pose(dt);
         this._running(inp.held);
         return;
       }
-      this.bonkCd = countdown(this.bonkCd, dt);
-    } else {
+    }
+    if (this.mode === 'tutorial') {
       this._tutorial(inp, dt);
       if (this.tutStep === LESSON.COMPLETE) return;
       if (this.tutStep >= LESSON.RIM) {
@@ -430,8 +431,12 @@ export class Sim {
         if (this.tutFall) return this._tutorialFall(dt);
         if (f(this.p.r) > f(SAUCER_R)) return this._leaveRim();
       }
-    }
+    } else this.bonkCd = countdown(this.bonkCd, dt);
     this.p.prevA = this.p.a; this.p.prevR = this.p.r;
+    if (this.mode !== 'tutorial' && this.rimGrace >= RIM_TICKS - 1 && f(this.p.r) > f(SAUCER_R)) {
+      this._failEject();
+      return;
+    }
     this._player(inp, dt);
     if (this.fail) return;
     if (this.mode === 'tutorial' && this.tutStep >= LESSON.RIM) return this._practice(inp, dt);
@@ -482,6 +487,7 @@ export class Sim {
 
   _endRun() {
     this._endDrift();
+    this.rimGrace = 0;
     this.attack = this.queuedAttack = ATK.NONE;
     this.queuedJump = this.cine = null;
     this.chargeT = this.p.spinYaw = this.coast = this.dashSpeed = this.rollTimer = 0;
@@ -671,14 +677,17 @@ export class Sim {
       this.omega = clamp(this.omega, 2.2, wMax);
     }
 
-    // Side rolls and the first recoil step retain their entire
-    // radial impulse. Redline pressure overrides both, even in the air.
+    // At the lip A or off-throttle W overrides pressure and recoil.
+    // S cancels the catch. Drag alone cannot take us below 100 RPM.
+    const W = held.has('W'), S = held.has('S');
+    const catchRim = !tut && this.rimGrace > 0 && !S && (held.has('A') || (W && !held.has('D')));
     const redline = f(this.omega) >= f(OMEGA100);
-    if (redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(BONK_SECONDS - 1.5/60))) {
+    if (catchRim || redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(BONK_SECONDS - 1.5/60))) {
+      if (catchRim) this.omega = Math.min(this.omega, Math.max(f(OMEGA100), mul(this.omega, RIM_DRAG)));
       const track = this.boss ? 8 : tut ? 0 : this.stage;
-      const base = !redline && (p.h || p.vy) ? 0 : outward(this.omega, track, p.vr);
-      const min = sub(base, 3), W = held.has('W'), S = held.has('S');
-      const target = Math.min(W === S ? base : W ? min : add(base, 3), 3.2);
+      const base = catchRim || (!redline && (p.h || p.vy)) ? 0 : outward(this.omega, track, p.vr, !tut && !this.boss);
+      const steer = catchRim ? -1 : Number(S) - Number(W);
+      const min = sub(base, 3), target = Math.min(add(base, 3 * steer), 3.2);
       p.vr = add(p.vr, mul(sub(target, p.vr), 0.19));
       if (min > 0) p.vr = Math.max(p.vr, min);
     }
@@ -698,7 +707,12 @@ export class Sim {
     const downhill = 2 * Math.cos(f(p.a)) * Math.sin(f(TILT));
     p.angleStep = mul(sub(rate, downhill), dt);
     p.a = orbit(p.a, p.angleStep);
-    if (!tut && f(p.r) > f(SAUCER_R)) { this._failEject(); return; }
+    // Count a pre-step crossing and a post-motion crossing only once.
+    // On the last tick keep the true takeoff point for the ragdoll.
+    if (!tut && (f(p.prevR) > f(SAUCER_R) || f(p.r) >= f(SAUCER_R))) {
+      if (++this.rimGrace >= RIM_TICKS) { this._failEject(); return; }
+      p.r = SAUCER_R; p.vr = 0;
+    }
 
     // Apply this tick's drive to the dish before projecting the actors.
     this._spin(dt);
@@ -742,6 +756,7 @@ export class Sim {
 
   _pose(dt) {
     const p = this.p, speed = div(this.omega, OMEGA_MAX);
+    if (f(p.r) <= RIM_SAFE) this.rimGrace = 0;
     p.squash = p.pose === POSE.RUN ? sub(1, mul(mul(speed, cos(2 * p.stride)), 0.048)) : 1;
     // Airborne spins continue from the launch pose, including charged yaw.
     if (p.pose === POSE.AXEL || p.pose === POSE.CHARGE) {
@@ -1142,7 +1157,7 @@ export class Sim {
       a: PASSING.has(v.ai) ? orbit(this.p.a, add(.65, mul(spread, .5))) : add(1.15, spread),
       lane: add(MIN_TRACK, mul((bits >>> 8) & 255, 0.010)),
       spin: 0, meleeT: 0, hand: 0, invuln: 0, lastWave: null,
-      fireCd: spec.fire ? mul(add(spec.fire, 1.1), this.stage === 7 ? .30 : 1) : spec.melee || 0,
+      fireCd: spec.fire ? mul(add(spec.fire, .99), this.stage === 7 ? .30 : 1) : spec.melee || 0,
       shotsLeft: 0, shotCd: 0,
     });
     this.emit('rivalHop');
@@ -1267,7 +1282,7 @@ export class Sim {
       // from each successive bore position. Remaining rounds are 2, 1, 0.
       const aimR = type === 1 ? clamp(add(this.p.r, mul(v.shotsLeft - 1, 0.42)), MIN_TRACK, RIVAL_RIM) : this.p.r;
       const q = { type, kind: cannon ? 'cannon' : 'bullet', world: world.slice(),
-        dir: dir.map(d => mul(d, cannon ? .154 : .107)), age: -1, aimA: f(this.p.a), aimR: f(aimR) };
+        dir: dir.map(d => mul(d, cannon ? .1694 : .1177)), age: -1, aimA: f(this.p.a), aimR: f(aimR) };
       aimRound(q, this.tilt);
       insertSlot(this.enemyProjs, q);
     }
@@ -1343,8 +1358,10 @@ export class Sim {
       const P = q.world;
       const shattered = wave && add(sq(sub(P[0], wave.x)), sq(sub(P[2], wave.z))) <= sq(wave.r);
       const d2 = add(this._trackGap(q.a, q.r, q.av, dt), sq(sub(sub(q.h, p.h), 0.20)));
-      if (shattered || d2 <= f(cannon ? 0.09 : 0.0676)) {
-        if (shattered || this.attack === ATK.CHARGE) this._emitAt(P, 0x03ffbe42, 7);
+      const spin = this.attack === ATK.CHARGE, reach2 = f(cannon ? 0.09 : 0.0676);
+      const protectedHit = spin || q.age < 18 || this.bonkCd > 0;
+      if (shattered || d2 <= (protectedHit ? reach2 : mul(reach2, .5041))) {
+        if (shattered || spin) this._emitAt(P, 0x03ffbe42, 7);
         else if (q.age >= 18 && !this.bonkCd && !this.fail) {
           this._bonk(null, P);
           if (this.fail) {
@@ -1362,6 +1379,7 @@ export class Sim {
   }
 
   _rivals(dt, omegaMax = OMEGA_MAX) {
+    if (this.boss) return;
     const lab = this.mode === 'tutorial';
     if (lab && (this.tutStep < LESSON.DODGE || this.tutStep > LESSON.TIRED || this.tutFocus || this.tutFall)) return;
     this._stepCases(dt);
@@ -1374,7 +1392,8 @@ export class Sim {
       if (v.state === 0) {
         if (lab || this.fail) continue;
         if (v.next === null) {
-          v.next = sub(add(this.survive, RESPAWN[STAGE_PACE[this.stage]]), mul(1.4, diff));
+          const delay = sub(RESPAWN[STAGE_PACE[this.stage]], mul(1.4, diff));
+          v.next = add(this.survive, mul(delay, SPAWN_SCALE));
           continue;
         }
         if (f(this.survive) < f(v.next)) continue;
@@ -1445,7 +1464,7 @@ export class Sim {
           if (d2 > sq(this.shock.r)) continue;
           v.lastWave = this.shock;
           if (this._detachCar(v)) break;
-          this._knock(v, 0, 5.25);
+          this._knockOut(v, 0);
           const scale = d2 <= 0.00001 ? 0 : div(8.5, Math.sqrt(d2));
           v.flight = { P, vx: scale ? mul(dx, scale) : 8.5, vz: scale ? mul(dz, scale) : 0 };
           this._rivalFlight(v, dt);
@@ -1495,7 +1514,7 @@ export class Sim {
     if (!this._attacking() && this.bonkCd > 0) { v.gap = -1; return; }
     const trail = this.attack === ATK.DRIFT && this.driftHot && this.driftPoint
       ? worldPoint(...this.driftPoint, this.tilt) : null;
-    let d2 = Infinity;
+    let d2 = Infinity, closest = v;
     for (const car of cars) {
       if (trail) {
         const P = rivalPosition(car, this.tilt);
@@ -1504,13 +1523,17 @@ export class Sim {
           this._smash(v); return;
         }
       }
-      d2 = Math.min(d2, this._trackGap(car.a, v.r, v.speed, dt));
+      const gap = this._trackGap(car.a, v.r, v.speed, dt);
+      if (gap < d2) { d2 = gap; closest = car; }
     }
     // The extended hit volume follows the glove/blade on the forward tangent.
     if (v.meleeT > 0) d2 = Math.min(d2, this._trackGap(sub(v.a, div(spec.reach, v.r)), v.r, v.speed, dt));
     d2 = add(d2, sq(sub(v.h, p.h)));
     const c = mul(0.202, add(1, v.scale)), band = sq(add(c, 0.23));
-    if (d2 <= sq(c)) {
+    // Keep full smash, tutorial and close-pass reach. Only a live
+    // unprotected hit uses the smaller radius, before squaring.
+    const reach = this.mode === 'tutorial' || this._attacking() ? c : mul(c, .73);
+    if (d2 <= sq(reach)) {
       if (this.mode === 'tutorial') {
         if (this.tutFocus) return;
         this.bonkCd = .8; this.flash = .30; this.shake = .18; this.hits++;
@@ -1522,7 +1545,12 @@ export class Sim {
         this.emit('bump');
         return;
       }
-      if (this._attacking()) this._smash(v); else this._bonk(v);
+      if (this._attacking()) this._smash(v);
+      else {
+        // The entire train tumbles from the car that made contact.
+        v.a = closest.a;
+        this._bonk(v);
+      }
       return;
     }
     if (this._attacking()) v.gap = -1;
@@ -1545,8 +1573,12 @@ export class Sim {
     v.state = 3; v.t = 1.2; v.speed = speed; v.vy = vy; v.spin = 0.31;
     v.tumbleTilt = this.tilt;
   }
+  _knockOut(v, speed = 5.6) {
+    v.hp = 0;
+    this._knock(v, speed, 5.25);
+  }
   _detachCar(v) {
-    if (v.hp <= 1) { v.hp = 0; return false; }
+    if (v.hp <= 1) return false;
     const tail = rivalCars(v).at(-1);
     v.hp--;
     v.invuln = 0.35; v.gap = -1;
@@ -1555,7 +1587,7 @@ export class Sim {
   }
   _smash(v) {
     if (v.invuln || this._detachCar(v)) return;
-    this._knock(v, 5.6, 5.25);
+    this._knockOut(v);
     this._smashFeedback(v);
   }
   _smashFeedback(v, point = rivalPosition(v, this.tilt)) {
@@ -1568,7 +1600,7 @@ export class Sim {
     this._emitAt(point, spec.train || this.attack === ATK.DRIFT ? 0x03ff4810 : 0x04ffed48, 16);
     this.emit('bump');
   }
-  _bonk(v, point = v ? rivalPosition(rivalCars(v).at(-1), this.tilt) : this.playerPos()) {
+  _bonk(v, point = v ? rivalPosition(v, this.tilt) : this.playerPos()) {
     const p = this.p;
     this.bonkCd = BONK_SECONDS; this.flash = 0.65; this.shake = 0.45; this.hits++; this.combo = 1; this.hist = []; this.comboTimer = 0;
     this.comboPop = 0; this.lastKo = 2;
@@ -1577,10 +1609,11 @@ export class Sim {
     p.vr = Math.min(f(2.15), mul(4, sub(SAUCER_R, p.r)));
     p.stability = f(p.stability) <= f(.55) ? 0 : sub(p.stability, .30);
     this.omega = Math.max(2.2, mul(this.omega, .70));
-    if (v && !ENEMIES[v.ai].train) this._knock(v, 2.9, 2.8);
+    if (v) this._knockOut(v);
     this._strike(point, p.stability ? 0x06ff6a22 : 0x08ff3479);
     this._emitAt(this.playerPos(), 0x03ff9146, 12);
     this._emitAt(this.playerPos(), 0x04ffed48, 8);
+    if (v) this._emitAt(point, 0x04fff6df, 9);
     this.emit('bump');
     if (p.stability <= 0) { this._failEject('ko'); return; }
     this.setCaption('BONK! -2500', 0.65);
@@ -1853,11 +1886,13 @@ export class Sim {
       const g = this._trackGap(o.a, o.r, o.av, dt);
       if (g >= f(0.36)) o.pass = false;
       if (g <= f(0.1764) && !o.pass) {
-        o.pass = true;
         if (f(p.h) >= f(0.34)) {
+          o.pass = true;
           B.dodges++; this.nearMisses++; this.score += 500;
           this.setCaption('CLOSE CALL! +500', 0.72); this.emit('nearmiss');
-        } else if (this.bonkCd <= 0) {
+        } else if (g <= f(0.099225)) {
+          o.pass = true;
+          if (this.bonkCd > 0) continue;
           o.active = false;
           this._bossBonk(o.pos);
         }
@@ -1919,7 +1954,7 @@ export class Sim {
       c.hands.push([...hand, open]);
       if (t < 0 || c.hit || this.bonkCd > 0) continue;
       const dx = sub(x, hand[0]), dy = sub(add(y, .28), hand[1]), dz = sub(z, hand[2]);
-      if (add(add(sq(dx), sq(dy)), sq(dz)) <= f(.1936)) {
+      if (add(add(sq(dx), sq(dy)), sq(dz)) <= f(.1089)) {
         c.hit = true;
         this._bossBonk(hand);
       }

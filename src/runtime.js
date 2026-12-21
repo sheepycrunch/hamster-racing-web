@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=6d5f8bdd';
+import { abi as A, createCore } from './core.js?v=04a51bc0';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=6d5f8bdd';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=04a51bc0';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -106,6 +106,9 @@ class Runtime {
 
   get state() { return this.stateName(); }
   get ticks() { return this.core.u32(A.GS_TICK_COUNT); }
+  get inCommandDemo() {
+    return this.core.u32(A.GS_STATE) === A.STATE_SHOP && this.core.u32(A.GS_SHOP_MENU) === A.SHOP_MENU_DEMO;
+  }
   get st() { return Math.round(60 * this.core.f32(A.GS_STATE_TIMER)); }
   stateName() {
     const state = this.core.u32(A.GS_STATE);

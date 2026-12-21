@@ -1,9 +1,9 @@
 // 3D scene assembly: hamster 8-segment rig (raster.asm skinning + r_poses), stage arena,
 // shop counter with the rigged clerk, Lord Cheekpuff, FX decals. Pure drawing, no DOM.
-import { actorFX } from './engine_data.js?v=6d5f8bdd';
-import { parseMesh, parseTexture } from './hpk.js?v=6d5f8bdd';
-import { m4, W, H } from './renderer.js?v=6d5f8bdd';
-import { POSE, TRICK, LESSON, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=6d5f8bdd';
+import { actorFX } from './engine_data.js?v=04a51bc0';
+import { parseMesh, parseTexture } from './hpk.js?v=04a51bc0';
+import { m4, W, H } from './renderer.js?v=04a51bc0';
+import { POSE, TRICK, LESSON, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=04a51bc0';
 
 export const MESH = { HAMSTER: 0, SAUCER: 1, CAGE: 2, HAND: 3, BLANKET: 4, SEED: 5, FLOWER: 6, RIBBON: 7, HEADBAND: 8,
   DRIFT: 9, TUT_LAB: 10, SHOPKEEPER: 18, BOSS_CHAIR: 19, BOSS_HAMSTER: 20, BOSS_ORB: 21, ENEMY_PROP_0: 22,
