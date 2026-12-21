@@ -3,9 +3,11 @@
 // All angles are in the world frame: the disc spins underneath (saucer += w*dt).
 
 export const OMEGA100 = 10.4719755, OMEGA_MAX = 20.943951, OMEGA50 = 5.23598775;
+export const LESSON = { RIM: 4, DODGE: 5, TIRED: 6, COMPLETE: 7 };
 export const TILT = 0.28, SAUCER_R = 4.2, TAU = Math.PI * 2, HOME = Math.PI * 1.5;
 export const BOWL_CUP_COEFF = 0.060, CUP_SLOPE = 2 * BOWL_CUP_COEFF, CRUISE_RADIUS = 2.25;
 export const ROUND_TICKS = 1800, ROUND_SECONDS = ROUND_TICKS / 60;
+const BONK_SECONDS = 1, SURGE_CURVE = [0, 1.25, 2, 2.5, 4, 0, .5, 4.5, 3];
 const ENTRY_RADIUS = 4.65, ENTRY_TIME = 1.15, MIN_TRACK = 1.05, RIVAL_RIM = 3.85;
 // Match the single-precision accumulator and comparisons in the x64 engine.
 // A rounding difference of one frame can change a pickup, burst or near miss.
@@ -42,21 +44,21 @@ export const RFLAG = Object.freeze({ REVERSE: 1, NO_SCORE: 2, BIPED: 4, HANDSTAN
 export const ENEMIES = Object.freeze([
   // name           skin scale   rad/s  stamina (seconds at 1x drain), attack and rig
   ['QUAD_RUNNER',    3, 1.00,  0.88,  9.6],
-  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 2.10, burst: 3, interval: 0.20 }],
+  ['QUAD_TURRET',    4, 1.02,  0.50, 10.4, { fire: 1.90, burst: 3, interval: 0.18 }],
   ['BIPED_RUNNER',   5, 1.00,  1.40,  8.6, { biped: true }],
   ['BOXER',         32, 1.02,  0.98,  9.4, { biped: true, melee: 0.46, duration: 0.22, reach: 0.40 }],
   ['CLEAVER',       33, 1.04,  0.78,  9.4, { biped: true, melee: 0.66, duration: 0.30, reach: 0.42 }],
-  ['KICKBOARD',     34, 1.02,  1.55,  5.2, { biped: true }],
-  ['WHEELIE_SPIN',  35, 1.02,  1.05,  5.4, { biped: true }],
-  ['ESCOOTER',      36, 1.04, -1.30,  4.8, { biped: true }],
+  ['KICKBOARD',     34, 1.02,  1.55,  5.8, { biped: true }],
+  ['WHEELIE_SPIN',  35, 1.02,  1.05,  6.1, { biped: true }],
+  ['ESCOOTER',      36, 1.04, -1.30,  5.4, { biped: true }],
   ['CANE_ELDER',    37, 0.98,  0.40, 11.0, { noScore: true }],
   ['HANDSTAND',     38, 1.00,  1.15,  9.0, { handstand: true }],
-  ['SCOOTER',       40, 1.10, -1.05,  5.0],
-  ['MOTORCYCLE',    41, 1.14,  1.90,  5.6, {}],
-  ['MINICAR_PISTOL',42, 1.12,  1.00,  5.8, { fire: 1.65 }],
-  ['KEICAR_SMG',    43, 1.18,  1.30,  6.0, { fire: 2.10, burst: 3, interval: 0.15 }],
-  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 2.40, burst: 4, interval: 0.12 }],
-  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.70, cannon: true }],
+  ['SCOOTER',       40, 1.10, -1.05,  5.6],
+  ['MOTORCYCLE',    41, 1.14,  1.90,  6.3, {}],
+  ['MINICAR_PISTOL',42, 1.12,  1.00,  6.5, { fire: 1.50 }],
+  ['KEICAR_SMG',    43, 1.18,  1.30,  6.6, { fire: 1.85, burst: 3, interval: 0.135 }],
+  ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 2.15, burst: 4, interval: 0.105 }],
+  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.40, cannon: true }],
   ['TRAIN_3CAR',    46, 1.14,  0.72, 11.0, { train: true, hp: 3 }],
 ].map(([name, skin, scale, speed, stamina, options = {}], ai) => Object.freeze({
   name, skin, scale, speed, stamina, prop: ai < 10 ? 22 + ai : 44 + ai, ...options,
@@ -64,13 +66,14 @@ export const ENEMIES = Object.freeze([
     (options.biped ? RFLAG.BIPED : 0) | (options.handstand ? RFLAG.HANDSTAND : 0) | (options.train ? RFLAG.TRAIN : 0),
 })));
 const PASSING = new Set([5, 6, 7, 10, 11, 12, 13]);
-const STAGE_PACE = [0, 0, 1, 1, 2, 2, 2, 3];
-const RESPAWN = [5.5, 4.6, 3.8, 3.0];
+const STAGE_PACE = [0, 1, 2, 2, 3, 3, 3, 4];
+const RESPAWN = [5.5, 5.0, 4.1, 3.3, 2.6];
 const ENTRY_TIMES = [
   [3.2, 7.2, 11.6, 16.3, 21.5, 26.5],
-  [2.6, 5.8, 9.4, 13.4, 18, 23],
-  [1.8, 4.2, 7.2, 10.5, 14.1, 18],
-  [1.2, 3.2, 5.6, 8.4, 11.6, 15],
+  [2.9, 6.4, 10.4, 14.6, 19.3, 23.8],
+  [2.3, 5.2, 8.4, 12, 16, 20.5],
+  [1.6, 3.7, 6.3, 9.2, 12.3, 15.7],
+  [1.05, 2.8, 4.9, 7.4, 10.1, 13],
 ];
 // stage_rosters in rivals.asm, in entry order. Six slots run concurrently.
 export const STAGE_ROSTERS = [
@@ -117,7 +120,19 @@ function trackRandom(tick, stream, variant) {
 // Boss orb score rows: radius, angular velocity (rad/s, independent of the saucer), lead (rad).
 export const BOSS_PATTERN = [[2.30, 1.63, 1.46], [3.40, -1.94, -1.67], [1.20, 2.08, 1.83], [2.30, -1.72, -1.52],
   [3.40, 2.26, 1.96], [1.20, -1.85, -1.73], [2.30, 2.19, 2.06], [3.40, -1.59, -1.43]];
-const BOSS_WAVES = [null, { every: 138, ttl: 354, speed: 1.0 }, { every: 112, ttl: 330, speed: 1.23 }, { every: 88, ttl: 310, speed: 1.48 }];
+const BOSS_WAVES = [null, { every: 124, ttl: 354, speed: 1.0 }, { every: 100, ttl: 330, speed: 1.23 }, { every: 79, ttl: 310, speed: 1.48 }];
+// claw_attack.inc: lane and side lock on the warning edge, not at contact.
+const SLAM = 1, SWEEP = 2, CLAP = 3;
+const CLAW_TIMES = [null, [39, 5], [36, 25], [42, 15]];
+const CLAW_SCORE = new Map([
+  [SLAM, 1, 1.20], [SWEEP, 2, 2.25], [CLAP, 3, 3.40],
+  [SLAM, 2, 3.40], [SWEEP, 1, 1.20], [CLAP, 3, 2.25],
+  [SLAM, 1, 2.25], [SWEEP, 2, 3.40], [CLAP, 3, 1.20], [SLAM, 2, 2.25],
+].map(([kind, side, radius], i) => {
+  const beat = i < 3 ? (i+1)*192 : 3*192 + (i-2)*170;
+  const [warn, active] = CLAW_TIMES[kind];
+  return [beat - warn - (kind === SLAM ? 0 : 12), { kind, side, radius, warn, active }];
+}));
 
 export const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 export const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
@@ -266,10 +281,11 @@ function constrain(nodes) {
 }
 
 /** Radial push of the spinning bowl (motion in physics.asm). */
-export function outward(w) {
+export function outward(w, stage = 0, radialSpeed = 0) {
   const x = div(w, OMEGA100);
-  const t = clamp(sub(x, .8), 0, 1);
-  return add(mul(.42, sq(x)), mul(4.12, mul(sq(t), sub(sub(3, t), t))));
+  const bend = add(SURGE_CURVE[stage], 2 * sq(clamp(radialSpeed, 0, 1)));
+  const t = add(sub(x, .8), mul(bend, sq(Math.max(0, sub(x, 1.15)))));
+  return add(mul(.42, sq(x)), mul(4.12, ease(t)));
 }
 export const gap2 = (a1, r1, a2, r2) => add(sq(sub(r1, r2)), mul(mul(sq(2 * sin(sub(a1, a2) / 2)), r2), r1));
 
@@ -342,6 +358,8 @@ export class Sim {
     this.ghosts = []; this.ghostTicks = 0; this.dust = []; this.particles = []; this.fxSlots = new Uint8Array(128);
     this.cine = null;
     this.tutStep = 0; this.tutProg = 0; this.tutDone = 0; this.tutSeenW = false; this.tutSeenS = false;
+    this.tutFocus = 0; this.tutFall = 0;
+    this.tutDanger = false; this.tutControl = false; this.tutEvade = false;
     this.boss = this.mode === 'boss' ? this._bossInit() : null;
     this._pose(1 / 60);
     if (this.mode === 'stage') this._seedsFill(true);
@@ -355,6 +373,7 @@ export class Sim {
   _frame(inp, dt, simulate) {
     this.events.length = 0;
     this.time = ++this.tick / 60;
+    if (this.tutFocus && --this.tutFocus) return;
     this._timers(dt);
     if (simulate) this._stepFx(dt);
     if (this.boss?.result || this.boss?.phase === 0) { this._bossStep(dt); return; }
@@ -405,11 +424,17 @@ export class Sim {
       this.bonkCd = countdown(this.bonkCd, dt);
     } else {
       this._tutorial(inp, dt);
-      if (this.tutDone >= 2.2) return;
+      if (this.tutStep === LESSON.COMPLETE) return;
+      if (this.tutStep >= LESSON.RIM) {
+        this.bonkCd = countdown(this.bonkCd, dt);
+        if (this.tutFall) return this._tutorialFall(dt);
+        if (f(this.p.r) > f(SAUCER_R)) return this._leaveRim();
+      }
     }
     this.p.prevA = this.p.a; this.p.prevR = this.p.r;
     this._player(inp, dt);
     if (this.fail) return;
+    if (this.mode === 'tutorial' && this.tutStep >= LESSON.RIM) return this._practice(inp, dt);
     if (this.mode === 'stage') {
       this._seedsStep(dt);
       if (this.trickTimer === 1.2 && this.trick > TRICK.JUMP) this._dropSeed(false);
@@ -592,7 +617,8 @@ export class Sim {
 
   _player(inp, dt) {
     const p = this.p, held = inp.held, tut = this.mode === 'tutorial';
-    const wMax = tut ? 0.4 * OMEGA_MAX : OMEGA_MAX;
+    const protectedLesson = tut && this.tutStep < LESSON.RIM;
+    const wMax = protectedLesson ? 0.4 * OMEGA_MAX : OMEGA_MAX;
     this._sampleInput(inp, dt);
     const jump = this.queuedJump, attack = this.queuedAttack;
     this.queuedJump = null; this.queuedAttack = ATK.NONE;
@@ -638,7 +664,8 @@ export class Sim {
       } else if (held.has('A') && this.attack !== ATK.DRIFT) {
         this.omega = sub(this.omega, mul(10, dt)); this.coast = 0;
       } else if (held.has('D')) {
-        const drive = add(2.2, mul(Math.max(sub(this.omega, 7), 0), 0.64));
+        const pacing = tut && this.tutStep === LESSON.TIRED && this.omega < f(11.51917306);
+        const drive = pacing ? (this.omega < f(8.37758041) ? 9 : .82) : add(2.2, mul(Math.max(sub(this.omega, 7), 0), 0.64));
         this.omega = add(this.omega, mul(add(drive, this.dashSpeed), dt));
       } else if (!this.coast) this.omega = sub(this.omega, mul(add(0.85, mul(0.34, this.omega)), dt));
       this.omega = clamp(this.omega, 2.2, wMax);
@@ -647,8 +674,9 @@ export class Sim {
     // Side rolls and the first recoil step retain their entire
     // radial impulse. Redline pressure overrides both, even in the air.
     const redline = f(this.omega) >= f(OMEGA100);
-    if (redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(1.175))) {
-      const base = !redline && (p.h || p.vy) ? 0 : outward(this.omega);
+    if (redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(BONK_SECONDS - 1.5/60))) {
+      const track = this.boss ? 8 : tut ? 0 : this.stage;
+      const base = !redline && (p.h || p.vy) ? 0 : outward(this.omega, track, p.vr);
       const min = sub(base, 3), W = held.has('W'), S = held.has('S');
       const target = Math.min(W === S ? base : W ? min : add(base, 3), 3.2);
       p.vr = add(p.vr, mul(sub(target, p.vr), 0.19));
@@ -656,7 +684,7 @@ export class Sim {
     }
     p.r = add(p.r, mul(p.vr, dt));
     if (p.r <= f(0.60)) { p.r = 0.60; p.vr = 0; }
-    if (tut && p.r >= f(3.90)) { p.r = 3.90; p.vr = 0; }
+    if (protectedLesson && p.r >= f(3.90)) { p.r = 3.90; p.vr = 0; }
 
     const err = shortArc(sub(HOME, p.a));
     p.offTimer = Math.abs(err) > f(0.30) ? Math.min(1, add(p.offTimer, dt)) : 0;
@@ -1334,7 +1362,8 @@ export class Sim {
   }
 
   _rivals(dt, omegaMax = OMEGA_MAX) {
-    if (this.mode === 'tutorial') return;
+    const lab = this.mode === 'tutorial';
+    if (lab && (this.tutStep < LESSON.DODGE || this.tutStep > LESSON.TIRED || this.tutFocus || this.tutFall)) return;
     this._stepCases(dt);
     const diff = Math.min(div(this.survive, ROUND_SECONDS), 1);
     const fraction = Math.min(div(Math.abs(this.omega), Math.max(omegaMax, 1)), 1);
@@ -1343,7 +1372,7 @@ export class Sim {
       const flash = this.muzzles[v.i];
       if (flash && ++flash.tick > (flash.type === 15 ? SMOKE_END : FLASH_BURN)) this.muzzles[v.i] = null;
       if (v.state === 0) {
-        if (this.fail) continue;
+        if (lab || this.fail) continue;
         if (v.next === null) {
           v.next = sub(add(this.survive, RESPAWN[STAGE_PACE[this.stage]]), mul(1.4, diff));
           continue;
@@ -1375,7 +1404,12 @@ export class Sim {
       } else {
         v.invuln = countdown(v.invuln, dt);
         if (v.state === 1) v.t = add(v.t, dt);
-        else v.t = add(v.t, drain);
+        else if (!lab) v.t = add(v.t, drain);
+        else if (this.tutStep === LESSON.TIRED) {
+          const effort = clamp(div(sub(this.omega, 6.70206433), 2.19911486), 0, 1);
+          v.t = add(v.t, mul(dt, v.sweat ? 2 : mul(3.2, effort)));
+          this.tutProg = Math.min(1, div(v.t, ENEMIES[v.ai].stamina));
+        }
       }
 
       if (v.state === 1) {
@@ -1388,9 +1422,11 @@ export class Sim {
         }
         v.state = 2; v.t = v.h = v.vy = v.gap = 0; v.r = v.lane;
       } else {
-        const spec = ENEMIES[v.ai], budget = mul(spec.stamina, this.stage === 7 ? 0.30 : 1);
+        const spec = ENEMIES[v.ai], budget = mul(spec.stamina, !lab && this.stage === 7 ? 0.30 : 1);
+        const wasSweating = v.sweat;
         v.sweat = v.t >= mul(budget, 0.90) && v.t < budget;
         v.flags = spec.flags | (v.sweat ? RFLAG.SWEAT : 0);
+        if (lab && v.sweat && !wasSweating) this._focus(90);
         if (v.t >= budget) {
           this._knock(v, 2.9, 2.8);
           continue;
@@ -1475,13 +1511,26 @@ export class Sim {
     d2 = add(d2, sq(sub(v.h, p.h)));
     const c = mul(0.202, add(1, v.scale)), band = sq(add(c, 0.23));
     if (d2 <= sq(c)) {
+      if (this.mode === 'tutorial') {
+        if (this.tutFocus) return;
+        this.bonkCd = .8; this.flash = .30; this.shake = .18; this.hits++;
+        p.vr = Math.min(f(1.35), mul(4, sub(SAUCER_R, p.r)));
+        if (this.tutStep === LESSON.DODGE) {
+          this.tutEvade = false;
+          this.tutProg = Math.max(0, sub(this.tutProg, .2));
+        }
+        this.emit('bump');
+        return;
+      }
       if (this._attacking()) this._smash(v); else this._bonk(v);
       return;
     }
     if (this._attacking()) v.gap = -1;
     if (v.gap < 0 && d2 <= add(band, 0.10)) return;
     if (v.gap > 0 && v.gap <= band && d2 > v.gap) {
-      v.gap = -1; this.nearMisses++; this.score += 100;
+      v.gap = -1;
+      if (this.mode === 'tutorial') return;
+      this.nearMisses++; this.score += 100;
       this._comboUp();
       this.setCaption('CLOSE CALL!! +100', 0.88);
       this.emit('nearmiss');
@@ -1521,11 +1570,11 @@ export class Sim {
   }
   _bonk(v, point = v ? rivalPosition(rivalCars(v).at(-1), this.tilt) : this.playerPos()) {
     const p = this.p;
-    this.bonkCd = 1.20; this.flash = 0.65; this.shake = 0.45; this.hits++; this.combo = 1; this.hist = []; this.comboTimer = 0;
+    this.bonkCd = BONK_SECONDS; this.flash = 0.65; this.shake = 0.45; this.hits++; this.combo = 1; this.hist = []; this.comboTimer = 0;
     this.comboPop = 0; this.lastKo = 2;
     this.score = Math.max(0, this.score - 2500);
     this._dropSeed(true);
-    p.vr = Math.min(1.80, mul(4, sub(SAUCER_R, p.r)));
+    p.vr = Math.min(f(2.15), mul(4, sub(SAUCER_R, p.r)));
     p.stability = f(p.stability) <= f(.55) ? 0 : sub(p.stability, .30);
     this.omega = Math.max(2.2, mul(this.omega, .70));
     if (v && !ENEMIES[v.ai].train) this._knock(v, 2.9, 2.8);
@@ -1608,7 +1657,7 @@ export class Sim {
     }
   }
 
-  // ---------------- tutorial (4 steps) ----------------
+  // ---------------- LAB-01: four protected controls, three live lessons ----------------
   _tutorial(inp, dt) {
     const grounded = !this.p.h, { held, edge } = inp;
     switch (this.tutStep) {
@@ -1620,18 +1669,88 @@ export class Sim {
         break;
       case 2: if (grounded && held.has('A')) this.tutProg = add(this.tutProg, dt); break;
       case 3: if (grounded && edge.has('SPACE')) this.tutProg = 1; break;
-      case 4: this.tutDone = edge.has('SPACE') ? 2.2 : (Math.round(this.tutDone * 60) + 1) / 60; return;
+      case LESSON.COMPLETE:
+        this.tutDone = edge.has('SPACE') ? 2.2 : (Math.round(this.tutDone * 60) + 1) / 60;
+        return;
+      default: return;
     }
     if (this.tutProg >= 1 - 1e-5) {
       this.tutStep++;
-      this.tutProg = this.tutStep === 4 ? 1 : 0;
+      this.tutProg = 0;
+    }
+  }
+
+  _focus(ticks) {
+    this.tutFocus = ticks;
+    this.shake = this.flash = 0;
+    this.emit('sting');
+  }
+
+  _leaveRim() {
+    this.tutFall = 54;
+    Object.assign(this.p, { vy: f(1.65), pose: POSE.JUMP, running: false });
+    this.flash = .32;
+    this.emit('spinout');
+    if (this.tutStep === LESSON.RIM) {
+      this.tutDanger = true; this.tutControl = false; this.tutProg = .5;
+    }
+  }
+
+  _tutorialFall(dt) {
+    const p = this.p;
+    if (--this.tutFall) {
+      p.r = add(p.r, .014); p.vy = sub(p.vy, .1635); p.h = add(p.h, mul(p.vy, dt));
+      this._pose(dt);
+      p.roll = add(p.roll, mul(54 - this.tutFall, .108));
+    } else {
+      Object.assign(p, { r: f(2.2), a: f(HOME), vr: 0, vy: 0, h: 0, panic: 0,
+        pose: POSE.RUN, angleStep: 0, strideRate: 4 });
+      this.omega = f(3.14); this.shake = 0;
+      this.emit('squeak'); this._pose(dt);
+    }
+  }
+
+  _practice({ held, edge }, dt) {
+    const p = this.p;
+    if (f(p.r) > f(SAUCER_R)) return this._leaveRim();
+    if (this.tutStep === LESSON.RIM) {
+      if (!this.tutDanger) {
+        if (this.omega < f(13.08996939) || p.r < f(3.65)) {
+          this.tutProg = .5 * Math.min(1, div(this.omega, 13.08996939));
+          return;
+        }
+        this.tutDanger = true; this.emit('bump');
+      }
+      this.tutControl ||= held.has('A') || (held.has('W') && !held.has('S'));
+      const safe = this.tutControl && p.r <= f(2.95) && this.omega <= f(OMEGA100);
+      this.tutProg = safe ? add(this.tutProg, .5 / 66) : .5;
+      if (this.tutProg < 1 - 1e-5) return;
+      this.tutStep = LESSON.DODGE; this.tutProg = 0; this.tutDanger = this.tutControl = false;
+      const lane = Math.max(f(1.2), p.r);
+      this.rivals[0] = Object.assign(rivalSlot(Infinity, 0), { state: 2, a: f(3.66), r: lane, lane });
+      this._focus(84);
+      return;
+    }
+    const hits = this.hits;
+    this._rivals(dt);
+    if (this.tutStep === LESSON.DODGE) {
+      if (this.hits !== hits) return;
+      this.tutEvade ||= held.has('W') !== held.has('S') || edge.has('SPACE');
+      if (!this.tutEvade || this.bonkCd) return;
+      this.tutProg = add(this.tutProg, 1 / 216);
+      if (this.tutProg < 1 - 1e-5) return;
+      this.tutStep = LESSON.TIRED; this.tutProg = 0; this.tutEvade = false;
+      this.emit('nearmiss');
+    } else if (!this.rivals[0].state) {
+      this.tutStep = LESSON.COMPLETE; this.tutProg = 1; this.tutDone = 0;
+      this.emit('fanfare');
     }
   }
 
   // ---------------- Lord Cheekpuff ----------------
   _bossInit() {
     return { phase: 0, timer: 0, fight: 0, hp: 3, wave: 1, throwCd: 31, laughT: 0, open: false, stun: 0, throwT: 0,
-      pattern: 0, dodges: 0, yaw: Math.PI, x: 0, y: 2.56, z: 0, lean: 0, chuckle: 0, cast: 0, bank: 0, orbs: [], result: null, exitT: 0 };
+      pattern: 0, dodges: 0, yaw: Math.PI, x: 0, y: 2.56, z: 0, lean: 0, chuckle: 0, cast: 0, bank: 0, orbs: [], claw: null, result: null, exitT: 0 };
   }
   bossLaugh() { this.boss.laughT = 31; this.emit('laugh'); }
   _bossAct() {
@@ -1698,6 +1817,7 @@ export class Sim {
     }
     this._bossAct();
     this._bossOrbs(dt);
+    this._bossClaws();
     this._recover();
   }
 
@@ -1738,15 +1858,76 @@ export class Sim {
           B.dodges++; this.nearMisses++; this.score += 500;
           this.setCaption('CLOSE CALL! +500', 0.72); this.emit('nearmiss');
         } else if (this.bonkCd <= 0) {
-          this.score = Math.max(0, this.score - 2000); this.comboTimer = this.comboPop = 0; this.hits++; this.combo = 1; this.hist = [];
-          p.vr = Math.min(1.60, mul(4, sub(SAUCER_R, p.r)));
-          this.bonkCd = 1.20; this.flash = 0.65; this.shake = 0.42; o.active = false;
-          this.setCaption('BONK! -2000', 0.72); this.emit('bump');
-          this._strike(o.pos, 0x06ff6a22, true);
+          o.active = false;
+          this._bossBonk(o.pos);
         }
       }
     }
     B.orbs = B.orbs.filter(o => o.active);
+  }
+  _bossBonk(point) {
+    this.score = Math.max(0, this.score - 2000); this.comboTimer = this.comboPop = 0;
+    this.hits++; this.combo = 1; this.hist = [];
+    this.p.vr = Math.min(1.60, mul(4, sub(SAUCER_R, this.p.r)));
+    this.bonkCd = BONK_SECONDS; this.flash = 0.65; this.shake = 0.42;
+    this.setCaption('BONK! -2000', 0.72); this.emit('bump');
+    this._strike(point, 0x06ff6a22, true);
+  }
+  _bossClaws() {
+    const B = this.boss;
+    if (!B.claw) {
+      const cue = CLAW_SCORE.get(B.timer);
+      if (!cue || B.stun) return;
+      B.claw = { ...cue, angle: this.p.a, age: 0, hit: false, retract: 0, hands: [] };
+    } else B.claw.age++;
+    const c = B.claw, t = c.age - c.warn;
+    c.target = worldPoint(c.angle, c.radius, this.tilt);
+    if (c.retract || B.stun || t >= c.active) {
+      // A counter can interrupt a partial reach. Ease back from that pose.
+      if (c.retract === 18) { B.claw = null; return; }
+      c.phase = 3;
+      c.blend = mul(ease(div(c.age-c.retract-1, 16)), ease(div(18-c.retract, 18)));
+      c.retract++;
+      for (const hand of c.hands) {
+        hand[1] = add(hand[1], .055);
+        hand[3] = Math.min(1, add(hand[3], .055));
+      }
+      return;
+    }
+    c.phase = t < 0 ? 1 : 2;
+    c.blend = ease(div(c.age, 16));
+    const slam = c.kind === SLAM, sweep = c.kind === SWEEP;
+    let arc = slam ? 0 : .9, lift = .28, open = 1;
+    if (t < 0) {
+      const drop = sq(Math.max(0, add(1, div(t, 8))));
+      lift = add(lift, mul(sub(1, drop), slam ? 2.2 : .62));
+      open = slam ? sub(1, drop) : sweep ? sub(1, .5*drop) : 1;
+    } else if (slam) open = 0;
+    else if (sweep) {
+      arc = mul(.9, sub(1, div(t, 12)));
+      open = .5;
+    } else {
+      const close = sq(Math.min(1, div(t, 12)));
+      open = sub(1, close);
+      arc = add(mul(.9, open), div(mul(.16, close), c.radius));
+    }
+    const [x, y, z] = this.playerPos();
+    c.hands.length = 0;
+    for (const sign of [-1, 1]) {
+      if (!(c.side & (sign < 0 ? 1 : 2))) continue;
+      const hand = worldPoint(add(c.angle, sign*arc), c.radius, this.tilt, lift);
+      c.hands.push([...hand, open]);
+      if (t < 0 || c.hit || this.bonkCd > 0) continue;
+      const dx = sub(x, hand[0]), dy = sub(add(y, .28), hand[1]), dz = sub(z, hand[2]);
+      if (add(add(sq(dx), sq(dy)), sq(dz)) <= f(.1936)) {
+        c.hit = true;
+        this._bossBonk(hand);
+      }
+    }
+    if (slam && !t && !c.hit) {
+      this.shake = Math.max(this.shake, .16);
+      this._strike(c.hands[0].slice(0, 3), 0x06ffae41, true);
+    }
   }
   bossShockCheck() {
     const B = this.boss;
@@ -1771,6 +1952,7 @@ export class Sim {
     B.phase = 3; B.timer = 0; B.open = false; B.stun = B.cast = 0;
     this.score += 9000 + (win ? 35000 : 0);
     B.orbs.length = 0;
+    B.claw = null;
     this._finish();
     this.emit('fanfare');
   }

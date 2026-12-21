@@ -1,14 +1,14 @@
 // Inspectable JS state machine for component tests. main.js, preview.mjs
 // and the comparison tools use the shared ASM implementation in runtime.js.
-import { W, H, m4, lerp } from './renderer.js?v=77488e49';
-import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, clamp, smooth, trackPoint, trackSurface, rankFor, Rng, TAU } from './sim.js?v=77488e49';
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=77488e49';
-import { Dialogue, SHOT } from './dialogue.js?v=77488e49';
-import { STORY } from './story_data.js?v=77488e49';
-import { SFX } from './audio.js?v=77488e49';
-import { buildLogoMask, LOGO_INK } from './font.js?v=77488e49';
+import { W, H, m4, lerp } from './renderer.js?v=6d5f8bdd';
+import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU } from './sim.js?v=6d5f8bdd';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=6d5f8bdd';
+import { Dialogue, SHOT } from './dialogue.js?v=6d5f8bdd';
+import { STORY } from './story_data.js?v=6d5f8bdd';
+import { SFX } from './audio.js?v=6d5f8bdd';
+import { buildLogoMask, LOGO_INK } from './font.js?v=6d5f8bdd';
 import { STAGES, TUTORIAL_STAGE, WARDROBE, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
-  hamsterRig, hamsterModel, drawHamster, drawGameOver, TEX } from './scene.js?v=77488e49';
+  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=6d5f8bdd';
 
 const C = { INK: [0x10, 0x0f, 0x1b], CREAM: [0xff, 0xf4, 0xd1], MINT: [0x67, 0xff, 0xac], GOLD: [0xff, 0xdb, 0x56],
   AMBER: [0xff, 0xb7, 0x69],
@@ -317,11 +317,12 @@ export class Game {
       if (this.state !== STATE.FAIL && !s.caption?.text.startsWith('KO!!')) events.add('spinout');
     }
     if (events.has('squeak') && s.p.pose === POSE.AXEL && !B) events.add('sting');
-    for (const name of ['step', 'squeak', 'bump', 'spinout', 'splat', 'nearmiss', 'seed', 'sting']) {
+    for (const name of ['step', 'squeak', 'bump', 'spinout', 'splat', 'nearmiss', 'fanfare', 'seed', 'sting']) {
       if (!events.has(name)) continue;
       if (name === 'step' && (B?.result || this.state === STATE.CLEAR)) continue;
       if (name === 'seed' && s.mode !== 'stage') continue;
-      if (name === 'sting' && (B || s.p.pose !== POSE.AXEL)) continue;
+      if (name === 'fanfare' && s.mode !== 'tutorial') continue;
+      if (name === 'sting' && (B || (!s.tutFocus && s.p.pose !== POSE.AXEL))) continue;
       this.cue(name);
     }
     if (B && !B.result && !s.fail) {
@@ -446,10 +447,10 @@ export class Game {
   tickPlay(inp) {
     const s = this.sim;
     if (inp.edge.has('R') && this.mode !== 'tutorial') { this.restart(); return; }
-    const finishingLesson = this.mode === 'tutorial' && s.tutStep >= 4;
+    const finishingLesson = this.mode === 'tutorial' && s.tutStep === LESSON.COMPLETE;
     if (finishingLesson && (s.tutDone >= 131 / HZ - 1e-6 || inp.edge.has('SPACE'))) {
       this.save.tutDone = true;
-      this.save.stage = Math.min(this.save.stage, this.save.unlocked);
+      this.save.stage = 0;
       this.persist();
       this.enter(STATE.INTRO);
       return;
@@ -735,6 +736,16 @@ export class Game {
     const s = this.sim, p = s.p, f = s.fail, tut = this.mode === 'tutorial';
     const P = f ? f.pos : s.playerPos();
     let { eye, tgt } = followView(P, s.surfaceY(), tut);
+    if (tut && s.tutFocus) {
+      const rival = s.rivals[0], [x,y,z] = rivalPosition(rival, s.tilt);
+      const c = Math.cos(rival.a), sn = Math.sin(rival.a), dz = -1.35*sn - 2.35*c;
+      const sweat = s.tutStep === LESSON.TIRED;
+      this.chase = { eye: [x-1.35*c+2.35*sn, y+(sweat ? 1.85 : 1.95)+s.tilt*dz, z+dz],
+        tgt: [x, y+.255, z], fov: sweat ? 1.15 : 1.04, shake: 0, tick: this.ticks, focus: true };
+      this.cam.snap = false;
+      return;
+    }
+    if (tut && s.tutStep >= LESSON.RIM) tgt = [.18*P[0], .84+.06*P[1], -.70+.04*P[2]];
     let fov = tut ? 1.12 : Math.min(1.36, 1.12 + .13 * p.panic - .05 * Math.min(P[2], 0) * p.h);
     let ease = s.attack === ATK.DASH ? .66 : .115;
     let shake = .11 * p.panic + .078 * (1 - p.stability);
@@ -749,7 +760,7 @@ export class Game {
       fov = 1.23; ease = .29; shake = .072 * Math.max(0, 1 - this.t);
     }
     // Easing belongs to the simulation tick. Repainting never advances the chase.
-    const prev = this.cam.snap ? null : this.chase;
+    const prev = this.cam.snap || this.chase?.focus ? null : this.chase;
     if (prev) {
       for (let i = 0; i < 3; i++) {
         eye[i] = lerp(prev.eye[i], eye[i], ease);
@@ -854,16 +865,18 @@ export class Game {
     }
     this.stageCamera();
     drawStage(r, this.pack, this.stage, s);
+    let spot;
     if (this.state === STATE.INTRO) {
       if (this.mode === 'tutorial') drawDishActors(r, this.pack, s, this.save);
       else this.drawIntroDrop();
-    } else drawDishActors(r, this.pack, s, this.save, !!s.fail);
+    } else spot = drawDishActors(r, this.pack, s, this.save, !!s.fail);
     if (s.fail) this.drawRagdoll();
     for (const q of s.particles) r.billboard([q.x, q.y, q.z], 0.05, q.c);
     r.fog = null;
     r.postGain();
     if (this.state === STATE.PLAY && this.mode === 'stage') this.speedLines();
     if (s.flash > 0) impactFlash(r, this.ticks, s.flash);
+    if (spot) tutorialSpot(r, spot);
     this.hudStage();
   }
 
@@ -925,15 +938,8 @@ export class Game {
   }
 
   // ---------------- stage HUD (hud_font.asm layout) ----------------
-  hudStage() {
+  hudSpeed() {
     const r = this.r, s = this.sim;
-    if (this.mode === 'tutorial') { this.hudTutorial(); return; }
-    if (this.state === STATE.INTRO) {
-      r.text(this.stage.name, 11, 10, C.GOLD, 2);
-      r.text('[SPACE] SKIP', 11, 223, C.MINT);
-      r.text('[ESC] TITLE', 244, 223, C.ICE);
-      return;
-    }
     const speed = clamp(s.omega * 9.549296586, 0, 200);
     const rpm = roundEven(speed), fill = roundEven(speed * .48);
     const rc = rpm < 25 ? C.ICE : rpm < 75 ? C.MINT : rpm < 100 ? C.GOLD : rpm < 150 ? C.ORANGE : C.CORAL;
@@ -946,6 +952,18 @@ export class Game {
       r.rect(11 + lo, 18, Math.min(hi, fill) - lo, 4, color);
     }
     for (let x = 16; x < 106; x += 6) r.rect(x, 18, 1, 4, C.INK);
+  }
+
+  hudStage() {
+    const r = this.r, s = this.sim;
+    if (this.mode === 'tutorial') { this.hudTutorial(); return; }
+    if (this.state === STATE.INTRO) {
+      r.text(this.stage.name, 11, 10, C.GOLD, 2);
+      r.text('[SPACE] SKIP', 11, 223, C.MINT);
+      r.text('[ESC] TITLE', 244, 223, C.ICE);
+      return;
+    }
+    this.hudSpeed();
     const progress = clamp(s.survive / ROUND_SECONDS, 0, 1);
     const ticksLeft = Math.max(0, roundEven((ROUND_SECONDS - s.survive) * HZ));
     const tenths = Math.ceil(ticksLeft / 6);
@@ -987,13 +1005,31 @@ export class Game {
       r.text('[SPACE] SKIP', 11, 223, C.MINT);
       return;
     }
-    const step = Math.min(4, s.tutStep);
-    r.text('STEP ' + Math.min(4, step + 1) + '/4', 71, 184, C.ICE);
-    const prompts = ['HOLD [D] TO RUN', 'PRESS [W] / [S] TO STEER', 'HOLD [A] TO BRAKE', 'PRESS [SPACE] TO JUMP', 'TUTORIAL COMPLETE!!'];
-    r.rect(129, 186, 122, 5, C.INK);
-    r.rect(128, 185, 122, 5, BAR_INK);
-    r.rect(128, 185, step === 4 ? 122 : roundEven(122 * clamp(s.tutProg, 0, 1)), 5, C.MINT);
-    banner(r, prompts[step], 200, step === 4 ? C.GOLD : C.CREAM, 2);
+    const step = Math.min(LESSON.COMPLETE, s.tutStep), advanced = step >= LESSON.RIM;
+    if (advanced && !s.tutFocus && step < LESSON.COMPLETE) this.hudSpeed();
+    const [x,y] = advanced ? [187,11] : [128,185];
+    r.text('STEP ' + Math.min(7, step + 1) + '/7', x-57, y-1, C.ICE);
+    r.rect(x+1, y+1, 122, 5, C.INK);
+    r.rect(x, y, 122, 5, BAR_INK);
+    r.rect(x, y, roundEven(122 * clamp(s.tutProg, 0, 1)), 5, C.MINT);
+    const prompts = ['HOLD [D] TO RUN', 'PRESS [W] / [S] TO STEER', 'HOLD [A] TO BRAKE', 'PRESS [SPACE] TO JUMP',
+      'HOLD [D] TO SPEED UP', 'DODGE [W/S] OR [SPACE]', 'RUN FAST! HOLD [D]', 'TUTORIAL COMPLETE!!'];
+    if (s.tutFall) return banner(r, s.omega >= OMEGA100 ? 'TOO FAST! FELL OFF!' : 'OFF THE RIM!', 25, C.AMBER, 2);
+    if (step === LESSON.RIM) {
+      if (s.tutProg > .5) return banner(r, 'HOLD STEADY!', 200, C.MINT, 2);
+      if (s.tutDanger) {
+        const inside = s.omega <= OMEGA100 && s.p.r > 2.95;
+        return banner(r, inside ? 'STEER [W] TO THE INSIDE' : 'BRAKE [A] OR STEER [W]', 200, C.GOLD, 2);
+      }
+      banner(r, 'TOO FAST = FALL!', 27, C.AMBER, 1);
+    } else if (step === LESSON.DODGE || step === LESSON.TIRED) {
+      if (s.rivals[0].sweat) return banner(r, 'SWEAT! ENEMY IS TIRED!', 200, C.ICE, 2);
+      if (s.rivals[0].state === 3) return banner(r, 'EXHAUSTED!', 200, C.GOLD, 2);
+      if (step === LESSON.TIRED) banner(r, 'TIRE THE ENEMY!', 27, C.GOLD, 1);
+      if (s.bonkCd) return banner(r, 'WATCH OUT! DODGE!', 200, C.AMBER, 2);
+      if (s.tutFocus) banner(r, 'ENEMY!', 25, C.GOLD, 2);
+    }
+    banner(r, prompts[step], 200, step === LESSON.COMPLETE ? C.GOLD : C.CREAM, 2);
   }
 
   // ---------------- boss render ----------------

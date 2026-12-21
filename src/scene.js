@@ -1,9 +1,9 @@
 // 3D scene assembly: hamster 8-segment rig (raster.asm skinning + r_poses), stage arena,
 // shop counter with the rigged clerk, Lord Cheekpuff, FX decals. Pure drawing, no DOM.
-import { actorFX } from './engine_data.js?v=77488e49';
-import { parseMesh, parseTexture } from './hpk.js?v=77488e49';
-import { m4, W, H } from './renderer.js?v=77488e49';
-import { POSE, TRICK, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=77488e49';
+import { actorFX } from './engine_data.js?v=6d5f8bdd';
+import { parseMesh, parseTexture } from './hpk.js?v=6d5f8bdd';
+import { m4, W, H } from './renderer.js?v=6d5f8bdd';
+import { POSE, TRICK, LESSON, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=6d5f8bdd';
 
 export const MESH = { HAMSTER: 0, SAUCER: 1, CAGE: 2, HAND: 3, BLANKET: 4, SEED: 5, FLOWER: 6, RIBBON: 7, HEADBAND: 8,
   DRIFT: 9, TUT_LAB: 10, SHOPKEEPER: 18, BOSS_CHAIR: 19, BOSS_HAMSTER: 20, BOSS_ORB: 21, ENEMY_PROP_0: 22,
@@ -430,7 +430,7 @@ function drawPassenger(r, pack, car, truck) {
   });
 }
 
-export function drawRival(r, pack, v, tilt, coach = false) {
+export function drawRival(r, pack, v, tilt, coach = false, focused = false) {
   const P = rivalPosition(v, tilt), spec = ENEMIES[v.ai];
   const scale = v.scale > 0 ? v.scale : 1, spin = v.spin ?? 0;
   const yaw = (spec.reverse ? 0 : Math.PI) - v.a;
@@ -454,7 +454,7 @@ export function drawRival(r, pack, v, tilt, coach = false) {
   r.drawMesh(pack.meshes[MESH.HAMSTER], { tex: pack.textures[v.skin] ?? pack.textures[TEX.RIVAL1], model, bones: body });
   r.drawMesh(pack.meshes[spec.prop], { tex: pack.textures[TEX.ENEMY_GEAR], model, bones: rig });
   if (v.ai === 13 || v.ai === 14) drawPassenger(r, pack, model, v.ai === 14);
-  if (!coach && v.state === 2 && v.sweat) return { v, model, body, rig };
+  if (!coach && v.state === 2 && (v.sweat || focused)) return { v, model, body, rig };
 }
 
 // The JS raster stores view distance and little-endian RGBA. Convert at
@@ -500,7 +500,7 @@ function projectFx(r, point, bias) {
 const FX = {};
 for (const [name, b64] of Object.entries(actorFX)) {
   const raw = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  if (name.startsWith('sweat_')) FX[name] = raw;
+  if (name.startsWith('sweat_') || name.startsWith('tut_')) FX[name] = raw;
   else {
     const read = name.endsWith('_mesh') ? parseMesh : parseTexture;
     FX[name] = { name, ...read(raw.buffer, 0, raw.length) };
@@ -559,11 +559,13 @@ function drawMuzzles(r, sim) {
   }
 }
 
-function drawSweat(r, pack, pose, tick) {
+function drawSweat(r, pack, pose, tick, focus) {
   const { v, model, body, rig } = pose;
   const p = projectFx(r,m4.apply(m4.mul(model,body[1]),0,.522,.195),0);
   if (!p) return;
-  const profile = FX.sweat_arches, base = (clamp(nearest(p.ppm*v.scale*.05),1,profile.length/32)-1)*32;
+  const crown = Math.trunc(p.y);
+  const profile = focus ? FX.tut_arches : FX.sweat_arches;
+  const base = (clamp(nearest(p.ppm*v.scale*.05),1,profile.length/32)-1)*32;
   // Project the live rig to make room for ears, helmet and cab roof.
   function clearance(mesh, bones, half) {
     const transforms = bones.map(b => m4.mul(model,b));
@@ -579,8 +581,8 @@ function drawSweat(r, pack, pose, tick) {
   for (let t=0; t<4; t++) {
     const k = base+t*8, w = profile[k], h = profile[k+1];
     for (let c=-1; c<=1; c++) {
-      const phase = (tick+11*(v.i ?? 0)+c*2-t*3) & 31;
-      const pulse = (FX.sweat_wave[phase]*(t+1)+2) >> 2;
+      const phase = (tick+11*(v.i ?? 0)+c*2-(focus ? 0 : t*3)) & 31;
+      const pulse = focus ? FX.sweat_wave[phase] >> 1 : (FX.sweat_wave[phase]*(t+1)+2) >> 2;
       const x = Math.trunc(p.x)+c*(profile[k+2]+(pulse>=2 ? 1 : 0))-(w >> 1);
       const y = Math.trunc(p.y)-1-pulse-profile[k+3]-(c===0 ? 1 : 0)-h;
       for (let row=0; row<h; row++) {
@@ -594,6 +596,36 @@ function drawSweat(r, pack, pose, tick) {
           if (ink || row < h-1 || h < 4) r.fb[i] = (r.fb[i] & 0xff000000) | (ink ? 0 : 0xffffff);
         }
       }
+    }
+  }
+  if (focus) return { x: Math.trunc(p.x), y: crown, radius: 36 };
+}
+
+// The native and Wasm builds share fx_tutorial_spot. Keep the standalone
+// preview's RGBA pass in the same place, between the scene grade and HUD.
+export function tutorialSpot(r, { x, y, radius, arrow }) {
+  if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const inner = radius * (radius+1), ring = inner + 2*radius + 2;
+  const near = (radius+8)**2, outer = (radius+18)**2;
+  const color = arrow ? 0xff56dbff : 0xffffe48d;
+  for (let j=0; j<H; ++j) for (let i=0; i<W; ++i) {
+    const d2 = (i-x)**2 + (j-y)**2, idx = j*W+i;
+    if (d2 <= inner) continue;
+    if (d2 <= ring) { r.fb[idx] = color; continue; }
+    if (d2 <= ring + 2*radius + 4) { r.fb[idx] = 0xff3e3025; continue; }
+    const half = (r.fb[idx] >>> 1) & 0x7f7f7f;
+    const extra = d2 <= near ? (half >>> 1) & 0x3f3f3f : d2 <= outer ? (half >>> 2) & 0x1f1f1f : 0;
+    r.fb[idx] = 0xff000000 | (half+extra);
+  }
+  if (!arrow) return;
+  const mask = new DataView(FX.tut_arrow.buffer), rows = mask.byteLength/4;
+  for (let j=0; j<rows; j++) {
+    const v = y-radius-3-rows+j;
+    if (v < 0 || v >= H) continue;
+    const ink = mask.getUint16(4*j,true), fill = mask.getUint16(4*j+2,true);
+    for (let i=0; i<15; ++i) {
+      const u = x+i-7;
+      if (u >= 0 && u < W && ink & (1<<i)) r.fb[v*W+u] = fill & (1<<i) ? color : 0xff1b0f10;
     }
   }
 }
@@ -715,6 +747,10 @@ function drawPickups(r, pack, sim) {
 /** Keep the pass order from raster_render_frame (1354-1584). */
 export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
   const tilt = sim.tilt;
+  if (sim.tutFocus) {
+    const [x,,z] = rivalPosition(sim.rivals[0],tilt), [px,,pz] = sim.playerPos();
+    if ((px-x)**2 + (pz-z)**2 < 4) hidePlayer = true;
+  }
   castDishShadows(r,sim,hidePlayer);
   // shockwave ring hugging the bowl
   if (sim.shock) {
@@ -725,20 +761,27 @@ export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
   }
   if (!sim.boss) drawPickups(r,pack,sim);
   const tired = [];
+  let spot;
   for (const v of sim.rivals) {
-    if (!v.state || (v.state === 3 && (sim.tick & (v.t > .45 ? 4 : 2)))) continue;
+    if (!v.state || (v.state === 3 && sim.mode !== 'tutorial' && (sim.tick & (v.t > .45 ? 4 : 2)))) continue;
     for (const [i, car] of rivalCars(v).entries()) {
-      const pose = drawRival(r,pack,car,tilt,i > 0);
-      if (pose) tired.push(pose);
+      const pose = drawRival(r,pack,car,tilt,i > 0,sim.tutFocus);
+      if (!pose) continue;
+      if (v.sweat) tired.push(pose);
+      else if (sim.tutFocus && sim.tutStep === LESSON.DODGE) {
+        const p = projectFx(r,m4.apply(pose.model,0,.25,0),0);
+        if (p) spot = { x: Math.trunc(p.x), y: Math.trunc(p.y), radius: 38, arrow: true };
+      }
     }
   }
   if (!sim.boss) drawBallistics(r,pack,sim);
-  for (const [i,d] of sim.dust.entries()) drawDust(r,d,tilt,i);
+  if (!sim.tutFocus) for (const [i,d] of sim.dust.entries()) drawDust(r,d,tilt,i);
   if (!hidePlayer) drawPlayer(r,pack,sim,equip);
   if (!sim.boss) {
     drawMuzzles(r,sim);
-    for (const pose of tired) drawSweat(r,pack,pose,sim.tick);
+    for (const pose of tired) spot = drawSweat(r,pack,pose,sim.tick,sim.tutFocus);
   }
+  return spot;
 }
 
 // Fit the feet to the tilted cup, including the .022 raised ribs.

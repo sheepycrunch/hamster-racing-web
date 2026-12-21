@@ -1,4 +1,4 @@
-import { STORY_KR, JOKES } from './story_data.js?v=77488e49';
+import { STORY_KR, JOKES } from './story_data.js?v=6d5f8bdd';
 
 export const SHOT = { WIDE_COUNTER: 0, CLERK_CLOSE: 1, HAMSTER_REACT: 2, CUSTOMIZE_ORBIT: 3 };
 
