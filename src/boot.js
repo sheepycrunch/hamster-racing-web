@@ -1,6 +1,6 @@
-import { hamster, hamsterFrames, hamsterSize } from './boot_sprite.js?v=0a1f4c22';
-import { runTile } from './run_tile.js?v=0a1f4c22';
-import { rect, text, backplate, percent, gauge, CREAM, ICE, GOLD, NAVY } from './hud.js?v=0a1f4c22';
+import { hamster, hamsterFrames, hamsterSize } from './boot_sprite.js?v=77488e49';
+import { runTile } from './run_tile.js?v=77488e49';
+import { rect, text, backplate, percent, gauge, CREAM, ICE, GOLD, NAVY } from './hud.js?v=77488e49';
 
 const $ = id => document.getElementById(id);
 
@@ -49,6 +49,14 @@ export function bootScreen(audio) {
   hit(mode('mobile'), 186, 144, 84, 30);
   hit(start, 84, 174, 152, 43);
 
+  function beatClock(now) {
+    if (audio.ready && audio.preview) {
+      const lead = audio.preview.kind === 'title' ? 517 / 22050 : 0;
+      return Math.max(0, audio.ctx.currentTime - audio.preview.start - lead) * 168 / 60;
+    }
+    return (now / 1000) * 168 / 60;
+  }
+
   function beatIndex() {
     if (!audio.ready || !audio.preview || motion.matches) return 0;
     const lead = audio.preview.kind === 'title' ? 517 / 22050 : 0;
@@ -65,9 +73,23 @@ export function bootScreen(audio) {
     const title = playing?.kind === 'title';
     const beat = beatIndex();
     const frame = spinFrame(now);
+    ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, 320, 240);
     if (sprite.naturalWidth) {
-      ctx.drawImage(sprite, frame * hamsterSize, 0, hamsterSize, hamsterSize, 120, 18, hamsterSize, hamsterSize);
+      let dw = hamsterSize, dh = hamsterSize, dx = 120, dy = 19;
+      if (!motion.matches) {
+        const b = beatClock(now);
+        const step = Math.floor(b), frac = b - step;
+        const pulse = Math.exp(-frac * 5.5);
+        const amp = playing ? 0.13 : 0.08;
+        dw = Math.round(hamsterSize * (1 + amp * 0.9 * pulse));
+        dh = Math.round(hamsterSize * (1 - amp * pulse));
+        const sway = (step & 1 ? 1 : -1) * Math.round((playing ? 2.5 : 1.5) * pulse);
+        const hop = Math.round(Math.sin(frac * Math.PI) * (playing ? 1.5 : 1.0));
+        dx = Math.round(160 - dw / 2 + sway);
+        dy = Math.max(18, 100 - dh - hop);
+      }
+      ctx.drawImage(sprite, frame * hamsterSize, 0, hamsterSize, hamsterSize, dx, dy, dw, dh);
     }
     if (playing) {
       note(ctx, 108, 54 - (beat === 0 ? 3 : 0), beat === 0 ? GOLD : ICE);
@@ -107,11 +129,11 @@ export function bootScreen(audio) {
     }
   }
 
-  // Spin and blink on the UI clock, meter on the device clock. Neither steps the game.
+  // Spin, groove and blink on the UI/device clocks. Neither steps the game.
   let lastPhase;
   function animate(now) {
     if (overlay.hidden) return;
-    const phase = spinFrame(now) * 8 + beatIndex() + (blinkOn(now) ? 4 : 0);
+    const phase = motion.matches ? 0 : Math.floor(now / 33);
     if (phase !== lastPhase) { lastPhase = phase; draw(); }
     requestAnimationFrame(animate);
   }
