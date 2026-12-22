@@ -1,9 +1,9 @@
 // 3D scene assembly: hamster 8-segment rig (raster.asm skinning + r_poses), stage arena,
 // shop counter with the rigged clerk, Lord Cheekpuff, FX decals. Pure drawing, no DOM.
-import { actorFX } from './engine_data.js?v=5c33cd05';
-import { parseMesh, parseTexture } from './hpk.js?v=5c33cd05';
-import { m4, W, H } from './renderer.js?v=5c33cd05';
-import { POSE, TRICK, LESSON, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=5c33cd05';
+import { actorFX } from './engine_data.js?v=c0621c57';
+import { parseMesh, parseTexture } from './hpk.js?v=c0621c57';
+import { m4, W, H } from './renderer.js?v=c0621c57';
+import { POSE, TRICK, CLAW_SLAM, CLAW_MULTI_SLAM, CLAW_CENTER_SPIN, LESSON, ENEMIES, FORM_WALL, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=c0621c57';
 
 export const MESH = { HAMSTER: 0, SAUCER: 1, CAGE: 2, HAND: 3, BLANKET: 4, SEED: 5, FLOWER: 6, RIBBON: 7, HEADBAND: 8,
   DRIFT: 9, TUT_LAB: 10, SHOPKEEPER: 18, BOSS_CHAIR: 19, BOSS_HAMSTER: 20, BOSS_ORB: 21, ENEMY_PROP_0: 22,
@@ -176,12 +176,16 @@ function contactCast(r, [x,y,z], radius, alpha, tilt = null, target = null) {
         if (ly + .095 < .060*(wx*wx + lz*lz)) continue;
       } else if (tilt !== null && Math.abs(wy) > .070) continue;
       const t = d2 / r2;
-      if (target) {
-        // BO_PHASE 0: a contracting ring and a notched tangent chevron.
+      const kind = target?.[2] ?? 1;
+      if (target && (kind === 2 || kind === 4) && t >= .48) {
+        const color = kind === 4 ? (t < .74 ? 0xffdc49 : 0x79eaff) : (t < .74 ? 0xff6843 : 0x481730);
+        r.fb[i] = (r.fb[i] & 0xff000000) | rgb24(color);
+      } else if (target && (kind === 1 || kind === 3)) {
         const across = Math.abs(dx*target[1] - dz*target[0]);
         const edge = dx*target[0] + dz*target[1] + 1.42*across;
-        if (t < .48 && (across > .41 || edge > .57 || edge < .09)) continue;
-        r.fb[i] = (r.fb[i] & 0xff000000) | rgb24(t >= .48 && t < .74 ? 0xffce5d : 0x68152a);
+        if ((kind === 3 || t < .48) && (across > .41 || edge > .57 || edge < .09)) continue;
+        const color = kind === 3 ? 0xffd575 : t >= .48 && t < .74 ? 0xffce5d : 0x68152a;
+        r.fb[i] = (r.fb[i] & 0xff000000) | rgb24(color);
       } else {
         const amount = Math.trunc(256 * alpha * (1 - .4*Math.max(0,dy)) * (1 - t*t));
         if (amount > 0) r.fb[i] = dim(r.fb[i], amount);
@@ -369,7 +373,7 @@ function rivalRig(v, spec, coach) {
     rig[5] = m4.trans(-x1,y1,z1);
     rig[6] = m4.trans(x2,y2,z2);
     rig[7] = m4.trans(-x2,y2,z2);
-    if (v.ai === 5) {
+    if (v.ai === 5 && v.pose !== POSE.JUMP) {
       // Push on the downstroke, recover above the outside edge of the deck.
       rig[7] = m4.trans(-.126, -.21 * Math.max(0,lift) - .10 * Math.min(0,lift), -.081 - .205 * beat);
     } else if (v.ai === 8) {
@@ -449,7 +453,10 @@ export function drawRival(r, pack, v, tilt, coach = false, focused = false) {
   } else if (AXLE_LIFT[v.ai]) {
     if (pack.meshes[spec.prop] && pack.textures[TEX.ENEMY_GEAR]?.w === 512)
       model = m4.mul(model, m4.trans(0, AXLE_LIFT[v.ai], 0));
-    if (v.ai === 6) model = m4.mul(model, m4.trs(0, 0, 0, spin, -0.42));
+    if (v.ai === 5 && v.pose === POSE.JUMP) {
+      // Both feet stay on the deck. Level the front wheel before touchdown.
+      model = m4.mul(model, m4.rotX(-.036 * v.vy * Math.min(1, 4*v.h)));
+    } else if (v.ai === 6) model = m4.mul(model, m4.trs(0, 0, 0, spin, -0.42));
     else if (v.ai === 11) model = m4.mul(model, m4.trs(0, 0, 0, spin, 0, -0.28 / v.r));
   }
   const body = rivalRig(v, spec, coach);
@@ -684,10 +691,13 @@ function aboveDish(obj, tilt) {
 }
 
 // r_seeds pass 0 dispatches to r_boss while the boss is active.
-function bossShadows(r, B, tilt) {
+function bossShadows(r, B, tilt, tick) {
+  if (B.result === 'win' && B.timer >= 99) return;
   const floor = trackSurface(B.x,B.z,tilt);
   const height = Math.max(0, B.y - floor - .762);
   castActor(r,[B.x,floor+height,B.z],height,1.55,tilt);
+  bossArms(r,B,tick,tilt,true);
+  clawMarks(r,B,tilt);
   for (const o of B.orbs) {
     if (o.phase === 0) {
       const aim = trackPoint(o.a,o.r,tilt), sign = o.av < 0 ? -1 : 1;
@@ -704,13 +714,24 @@ function bossShadows(r, B, tilt) {
 // Approach shadows are at the *landing* radius, even for trailing cars.
 function castDishShadows(r, sim, hidePlayer) {
   const tilt = sim.tilt;
-  if (sim.boss) bossShadows(r,sim.boss,tilt);
+  if (sim.boss) bossShadows(r,sim.boss,tilt,sim.tick);
   else for (const s of sim.seeds) castActor(r,aboveDish(s,tilt),s.h,.38,tilt);
   for (const v of sim.rivals) {
     if (!v.state) continue;
     const caster = v.state === 1 ? { ...v, r: v.lane, h: 0 } : v;
-    for (const car of rivalCars(caster))
-      castActor(r,rivalPosition(car,tilt),car.h,car.scale,tilt);
+    for (const car of rivalCars(caster)) {
+      const point = rivalPosition(car,tilt);
+      if ((car.form && car.state === 1) || (car.form === FORM_WALL && car.state === 2)) {
+        // Only the wall keeps its four linked outlines after landing.
+        point[1] += .5;
+        if (car.state === 1) {
+          castActor(r,point,.5,1.16,tilt,[-Math.sin(car.a), Math.cos(car.a)*Math.cos(tilt)]);
+        } else contactCast(r,point,.42 * 1.16 * .96,.72,tilt,[0,0,2]);
+      } else {
+        const scale = car.pose === POSE.JUMP ? car.scale * (1 - .26 * Math.min(1,car.h)) : car.scale;
+        castActor(r,point,car.h,scale,tilt);
+      }
+    }
   }
   for (const q of sim.enemyProjs)
     castActor(r,q.world ?? aboveDish(q,tilt),q.h,q.kind === 'cannon' ? .625 : .38,tilt);
@@ -2490,7 +2511,232 @@ export function drawShop(r, pack, t, talking, equip, squash, react, shop, scale 
 }
 
 // ---------------- Lord Cheekpuff ----------------
-export function drawBoss(r, pack, B, tick) {
+// Standalone preview of claw_rig.inc. The browser runtime draws the
+// NASM meshes directly. Ring stations here use the same metre dimensions.
+function clawMesh(vertices, idx) {
+  const pos = [], nrm = [], aux = [];
+  for (const [x,y,z,u,v,w,ink] of vertices) {
+    pos.push(x,y,z); nrm.push(u,v,w);
+    // Raster._vert addresses bolt swatches in eighths, this ramp has 32.
+    aux.push((ink + .5) / 4 - .5);
+  }
+  return { vc: vertices.length, tc: idx.length / 3, pos, nrm, idx, aux, uv: new Float32Array(2*vertices.length) };
+}
+
+function clawStrip(stations) {
+  const vertices = [], idx = [];
+  for (const row of stations) {
+    if (row.length === 4) {
+      const [x,y,z,k] = row;
+      vertices.push([ x, y,z, 1,.4,0,k], [ y, x,z,.4, 1,0,k+3], [-y, x,z,-.4, 1,0,k+1], [-x, y,z,-1,.4,0,k-2],
+                    [-x,-y,z,-1,-.4,0,k-2], [-y,-x,z,-.4,-1,0,k+1], [y,-x,z,.4,-1,0,k+3], [x,-y,z,1,-.4,0,k]);
+    } else {
+      const [a,b,c,d,e,f,g,h,z,k] = row;
+      vertices.push([a,b,.016,1,0,0,9], [c,d,z,.72,0,.68,15+k], [e,f,z,-.67,0,.74,10+k], [g,h,.006,-.85,0,.52,23],
+                    [g,h,-.006,-.85,0,-.52,23], [e,f,-z,-.67,0,-.74,10+k], [c,d,-z,.72,0,-.68,15+k], [a,b,-.016,1,0,0,9]);
+    }
+  }
+  const last = vertices.length - 8;
+  for (let i=1; i<7; ++i) idx.push(0,i+1,i, last,last+i,last+i+1);
+  for (let i=0; i<last; ++i) {
+    const j = (i & ~7) | ((i+1) & 7);
+    idx.push(i,j,j+8, i,j+8,i+8);
+  }
+  return clawMesh(vertices,idx);
+}
+
+function clawGlint(k) {
+  const v = [[0,1],[.2,.22],[.82,0],[.2,-.22],[0,-1],[-.2,-.22],[-.82,0],[-.2,.22]];
+  const idx = v.flatMap((_,i) => [8,i,(i+1)&7]);
+  const vertices = v.map(([x,y],i) => [x,y,0,0,0,-1,k+(i&1)]);
+  vertices.push([0,0,-.2,0,0,-1,k+2]);
+  return clawMesh(vertices,idx);
+}
+
+const CLAW_METAL = [
+  0xfff4bf,0xffda71,0xffb644,0xff9325,0xe36c20,0xaa4019,0x572821,0x261a22,
+  0x100f19,0x181721,0x20202c,0x292a39,0x333647,0x404457,0x505468,0x61687c,
+  0x727b91,0x878fa4,0x9ba4b5,0xadb7c8,0xc5cddd,0xd6e1ed,0xeaeef1,0xfff7e1,
+  0xffa41c,0xffde55,0xffffe1,0xffffff,0x29b6fa,0x92edff,0xffffff,0xffffff,
+];
+function clawRamp(colors) {
+  return { w: 32, h: 1, rgba: new Uint8Array(colors.flatMap(k => [k>>16,k>>8,k,255])) };
+}
+const CLAW = {
+  metal: clawRamp(CLAW_METAL),
+  weak: clawRamp([...CLAW_METAL.slice(0,8),
+    0x542010,0x633226,0x9a4a12,0xc57518,0xe0901e,0xffb127,0xffc733,0xffdd4a,
+    0xffed6b,0xffee8a,0xfff3a7,0xfff7b3,0xfff9dc,0xfffdf0,0xffffeb,0xffffff, ...Array(8).fill(0xffffff)]),
+  gold: clawGlint(24), ice: clawGlint(28),
+  axle: clawStrip([
+    [.242,.1,-.96,12], [.31,.128,-.875,8], [.375,.155,-.865,3],
+    [.527,.218,-.865,3], [.571,.237,-.845,9], [.738,.306,-.82,11],
+    [.828,.343,-.805,17], [.925,.383,-.6,12], [.925,.383,-.175,13],
+    [.855,.354,-.086,10], [.855,.354,.086,10], [.925,.383,.175,12],
+    [.925,.383,.6,10], [.828,.343,.805,16], [.59,.244,.845,10],
+    [.468,.194,.865,3], [.298,.123,.865,3], [.254,.105,.895,10],
+  ]),
+  upper: clawStrip([
+    [.09,.06,.06,9], [.122,.073,.22,11], [.148,.093,.26,17],
+    [.148,.093,.3,10], [.132,.07,.68,11], [.118,.067,.74,16],
+    [.11,.062,.78,9], [.087,.049,.84,9], [.086,.048,.94,10],
+  ]),
+  barrel: clawStrip([
+    [.113,.045,.04,9], [.126,.058,.27,11], [.157,.074,.34,17],
+    [.158,.074,.39,11], [.146,.07,.7,12], [.141,.062,.76,9],
+    [.141,.062,.77,3], [.141,.062,.86,3], [.148,.067,.87,9],
+    [.147,.067,.96,13], [.128,.046,1,10],
+  ]),
+  ram: clawStrip([
+    [.103,.043,0,14], [.103,.043,.58,18], [.124,.05,.59,11],
+    [.123,.05,.63,12], [.111,.046,.65,16], [.103,.043,.67,9],
+    [.078,.032,.68,19], [.078,.032,.86,16], [.1,.041,.87,10],
+    [.117,.048,.89,13], [.121,.05,.98,10],
+  ]),
+  spoke: clawStrip([
+    [.106,.045,0,11], [.132,.055,.12,9], [.116,.048,.16,9],
+    [.116,.048,.18,3], [.116,.048,.32,3], [.116,.048,.34,9],
+    [.116,.048,.49,9], [.116,.048,.51,3], [.116,.048,.65,3],
+    [.116,.048,.67,9], [.116,.048,.81,9], [.128,.052,.84,17],
+    [.11,.045,1,11],
+  ]),
+  tine: clawStrip([
+    [.035,.055,.013,.016,-.038,-.026,-.065,-.044,.062,0],
+    [.275,-.112,.243,-.146,.177,-.186,.119,-.21,.078,2],
+    [.305,-.423,.259,-.402,.195,-.381,.144,-.369,.071,0],
+    [.27,-.499,.224,-.478,.174,-.447,.118,-.413,.062,1],
+    [.251,-.538,.212,-.52,.164,-.481,.105,-.438,.052,4],
+    [-.085,-.665,-.086,-.663,-.087,-.661,-.088,-.659,.018,7],
+  ]),
+};
+
+// Solve once per pass from the same pin positions, so the links, palms,
+// contact shadows and rotating hazard stay on the bowl as it wobbles.
+function bossArms(r, B, tick, tilt, shadows) {
+  const seat = m4.trs(B.x,B.y,B.z,B.yaw,0,B.bank);
+  const axis = i => [seat[i],seat[i+4],seat[i+8]];
+  const axes = [axis(0),axis(1),axis(2)];
+  const dot = (a,b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+  const cross = ([x,y,z],[u,v,w]) => [y*w-z*v,z*u-x*w,x*v-y*u];
+  const unit = a => { const n = Math.hypot(...a) || 1; return a.map(x => x/n); };
+  const offset = (a,b,k=1) => a.map((x,i) => x+k*b[i]);
+  const mix = (a,b,t) => a.map((x,i) => x+(b[i]-x)*t);
+  const rotate = a => [0,4,8].map(i => a[0]*seat[i]+a[1]*seat[i+1]+a[2]*seat[i+2]);
+  const basis = (p,x,y,z) => [x[0],y[0],z[0],p[0], x[1],y[1],z[1],p[1], x[2],y[2],z[2],p[2], 0,0,0,1];
+  const link = (p,q) => {
+    const d = offset(q,p,-1), z = unit(d);
+    let x = cross(axes[2],z);
+    if (dot(x,x) < 1e-8) x = cross(axes[1],z);
+    x = unit(x);
+    return basis(p,x,cross(z,x),d);
+  };
+  const draw = (mesh,model,tex=CLAW.metal) => r.drawMesh(mesh, { tex, model, bolt: true, subpixel: true });
+  const joint = (p,size,frame=axes) => draw(CLAW.axle, m4.mul(basis(p,...frame),m4.scale(size)));
+  const shade = (point, radius, strength) => {
+    const h = Math.max(0, point[1] - trackSurface(point[0], point[2], tilt));
+    contactCast(r,point,.42*clamp(radius,.38,1.55)*(1-.08*Math.min(h,2.5)),strength/256,tilt);
+  };
+
+  for (const side of [1,2]) {
+    const sign = side === 1 ? -1 : 1;
+    const c = B.claw?.side === side ? B.claw : null, k = c?.blend ?? 0;
+    const spin = c?.kind === CLAW_CENTER_SPIN && k > 0, weak = c?.phase === 4;
+    const spring = Math.sin(((tick & 511) + side*8) * .061359232);
+    let grip = m4.apply(seat, sign*(1.572+.019*spring), .365+.049*spring, -.25-.02*spring);
+    let gap = .354 + .063*spring;
+    if (c) {
+      grip = mix(grip,c.hands[0],k);
+      gap += (c.hands[0][3]-gap)*k;
+    }
+    const up = unit(mix(rotate([sign*.322,.926,.199]),[0,1,.22],k));
+    const spread = unit(cross(up,mix(axes[2],[0,0,Math.sign(axes[2][2]) || 1],k)));
+    const wrist = [spread,up,cross(spread,up)];
+    const size = spin ? .70 : 1;
+    const pin = offset(grip,up,size*(spin ? .25 : .418));
+    const shoulder = m4.apply(seat,sign*1.006,.325,.12);
+    const delta = offset(pin,shoulder,-1);
+    const [x,y,z] = axes.map(a => dot(a,delta));
+    const bend = [sign*(.176 + k*(.737+Math.max(-.26,.18*sign*x))),
+      .838 + k*Math.max(-.36,.125*y), .06 + k*Math.max(-4,.219*z)];
+    const extended = k > 0 && (c?.kind === CLAW_SLAM || c?.kind === CLAW_MULTI_SLAM);
+    const upper = unit(bend).map(v => v*.851);
+    const elbow = offset(shoulder, rotate(extended ?
+      offset(upper,[sign*2,-.65+.8*gap,-4.40],k) : upper));
+
+    let end = pin;
+    if (spin) {
+      const nodes = [0,1,2,3].map(radius => {
+        const p = trackPoint(c.angle, radius, tilt);
+        p[1] += c.hands[0][1] - c.target[1] + (radius ? 0 : .22);
+        return mix(pin,p,k);
+      });
+      nodes.push(pin); end = nodes[0];
+      for (let j=0; j<4; j++) {
+        if (shadows) {
+          for (let i=0; i<5; i++) shade(mix(nodes[j],nodes[j+1],i/5),.54,65);
+        } else {
+          draw(CLAW.spoke, link(nodes[j],nodes[j+1]));
+          joint(nodes[j], j ? .168 : .265);
+        }
+      }
+    }
+    if (shadows) {
+      const castLink = (p,q) => {
+        const n = Math.min(32, Math.trunc(5.5*Math.hypot(q[0]-p[0],q[2]-p[2])));
+        if (n) for (let i=1; i<=n+1; i++) shade(mix(p,q,i/(n+1)),.54,29);
+      };
+      if (extended) castLink(elbow,shoulder);
+      castLink(end,elbow);
+      shade(pin,.74,108);
+    } else {
+      draw(CLAW.upper, extended ?
+        link(mix(shoulder,elbow,-.0625),mix(shoulder,elbow,1.0625)) : link(shoulder,elbow));
+      const ram = m4.mul(link(elbow,end),m4.rotZ(k*1.075));
+      draw(CLAW.ram,ram);
+      const sleeve = Math.min(.66,.285+.41/(Math.hypot(...offset(elbow,end,-1)) || 1));
+      draw(CLAW.barrel, m4.mul(ram,m4.scale(1,1,sleeve)));
+      joint(shoulder,.221); joint(elbow,.182); joint(pin,.168,wrist);
+      if (weak) {
+        for (const [x,y,z,phase] of [[-.58,.18,-.06,0],[.57,.03,.03,1],[.25,.47,.01,2]]) {
+          const pulse = Math.sin(c.age*.22 + phase*TAU/3);
+          const p = offset(pin,[x,y+.08*pulse,z]);
+          const model = basis(p,[1,0,0],[0,.90,.48],[0,0,1]);
+          draw(phase === 1 ? CLAW.ice : CLAW.gold,m4.mul(model,m4.scale(.155+.101*pulse)));
+        }
+      }
+    }
+    for (const jaw of [1,-1]) {
+      const pivot = offset(pin,spread,.091*jaw*size);
+      const frame = m4.mul(basis(pivot,...wrist),m4.scale(jaw*size,size,jaw*size));
+      const finger = m4.mul(frame,m4.rotZ(.774*gap));
+      if (shadows) {
+        for (const [x,y,strength,radius] of [[.153,-.185,52,.56],[.189,-.42,77,.482],[.032,-.588,109,.42]])
+          shade(m4.apply(finger,x,y,0),radius,strength);
+      } else draw(CLAW.tine,finger,weak ? CLAW.weak : CLAW.metal);
+    }
+  }
+}
+
+function clawMarks(r,B,tilt) {
+  const c = B.claw;
+  if (!c || c.phase === 3) return;
+  const mark = (point,scale,kind,x=0,z=1) => {
+    const radius = .42 * Math.min(1.55,scale) * .96;
+    const length = Math.hypot(x,z)*radius;
+    contactCast(r,[point[0],point[1]+.5,point[2]],radius,.72,tilt,[x/length,z/length,kind]);
+  };
+  if (c.kind === CLAW_CENTER_SPIN) {
+    const step = (c.side === 1 ? 1 : -1) * (c.phase === 1 ? TAU/8 : .32);
+    for (let i=c.phase === 1 ? 8 : 3; i>0; --i) {
+      const a = c.angle + i*step, sign = Math.sign(step);
+      mark(trackPoint(a,3.1,tilt),1.40,3,-Math.sin(a)*sign,Math.cos(a)*Math.cos(tilt)*sign);
+    }
+  }
+  if (c.phase === 1 || c.phase === 4) mark(c.target,1.56+.088*Math.sin(c.age*.28),c.phase === 1 ? 2 : 4);
+}
+
+export function drawBoss(r, pack, B, tick, tilt = .28) {
+  bossArms(r,B,tick,tilt,false);
   const m = m4.trs(B.x, B.y, B.z, B.yaw, B.lean * 0.3, B.bank);
   const hover = m4.mul(m, m4.trans(0, -0.05, 0));
   r.drawMesh(pack.meshes[MESH.BOSS_CHAIR], { tex: pack.textures[TEX.BOSS_CHAIR], model: hover });

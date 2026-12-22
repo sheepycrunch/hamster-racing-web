@@ -1,4 +1,4 @@
-import { text, rect, backplate, percent, gauge, DARK, NAVY, INK, GOLD, ICE, CREAM } from './hud.js?v=5c33cd05';
+import { text, rect, backplate, percent, gauge, DARK, NAVY, INK, GOLD, ICE, CREAM } from './hud.js?v=c0621c57';
 
 const $ = id => document.getElementById(id);
 const key = name => document.querySelector('[data-key="' + name + '"]');

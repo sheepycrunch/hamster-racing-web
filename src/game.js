@@ -1,15 +1,16 @@
 // Inspectable JS state machine for component tests. main.js, preview.mjs
 // and the comparison tools use the shared ASM implementation in runtime.js.
-import { W, H, m4, lerp } from './renderer.js?v=5c33cd05';
-import { abi as A, prepareCore } from './core.js?v=5c33cd05';
-import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU } from './sim.js?v=5c33cd05';
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=5c33cd05';
-import { Dialogue, SHOT } from './dialogue.js?v=5c33cd05';
-import { STORY } from './story_data.js?v=5c33cd05';
-import { SFX } from './audio.js?v=5c33cd05';
-import { buildLogoMask, LOGO_INK } from './font.js?v=5c33cd05';
+import { W, H, m4, lerp } from './renderer.js?v=c0621c57';
+import { abi as A, prepareCore } from './core.js?v=c0621c57';
+import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU,
+  BOSS_FIGHT_TICKS, CLAW_CENTER_SPIN, CLAW_MULTI_SLAM, CLAW_WEAK_TICKS } from './sim.js?v=c0621c57';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=c0621c57';
+import { Dialogue, SHOT } from './dialogue.js?v=c0621c57';
+import { STORY } from './story_data.js?v=c0621c57';
+import { SFX } from './audio.js?v=c0621c57';
+import { buildLogoMask, LOGO_INK } from './font.js?v=c0621c57';
 import { STAGES, TUTORIAL_STAGE, WARDROBE, shopScale, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
-  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=5c33cd05';
+  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=c0621c57';
 
 const makePreview = await prepareCore();
 const C = { INK: [0x10, 0x0f, 0x1b], CREAM: [0xff, 0xf4, 0xd1], MINT: [0x67, 0xff, 0xac], GOLD: [0xff, 0xdb, 0x56],
@@ -21,19 +22,19 @@ const HUD_JITTER = [0, 1, 0, -1, 0, 1, 1, 0, -1, 0, -1, -1, 0, 1, 0, -1];
 const HUD_BURST = [-2, 0, 1, -1, 2, 0, -1, 1, 0, -2, 1, 0, 2, -1, 1, -1];
 const CHEVRON = ['**          **  ', '**          **  ', '  **      **  ##', '  **      **  ##', '    **  **  ##  ',
   '    **  **  ##  ', '      **  ##    ', '      **  ##    ', '        ##      ', '        ##      '];
-const HZ = 60, ROUND_SECONDS = 30, ROUND_TICKS = ROUND_SECONDS * HZ;
+const HZ = 60, ROUND_SECONDS = 30;
 const SHUTTER_TICKS = 33, SWAP_TICK = 17;
 const BOSS_VIEW = { eye: [0, 5.45, -8.10], tgt: [0, 1.95, 0], fov: 1.05, shake: 0 };
 const SLAM_AT = 372, SHINE_AT = 411, HOLD_AT = 444, PAN_AT = 504, TITLE_AT = 576;
 const SHOP_ROOT = ['TALK', 'CUSTOMIZE', 'UPGRADE', 'EXIT'];
 const UPGRADES = [
-  { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 25, cmd: 'CMD: D + D (DOUBLE TAP)', effect: '5X SPEED BURST + SMASH RIVALS' },
-  { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 35, cmd: 'CMD: A + SPACE', effect: 'REVERSE FLIP DODGE (+220)' },
-  { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 40, cmd: 'CMD: W/S TAP + SPACE', effect: 'LATERAL LANE ROLL JUMP (+200)' },
-  { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 45, cmd: 'CMD: DASH + SPACE', effect: 'CHAIN: DASH -> FRONT FLIP (+250)' },
-  { bit: SKILL.DRIFT, name: 'HOT DRIFT', price: 55, cmd: 'CMD: A-W-A / W-A-W PUMP', effect: 'FLAME SLIDE + SMASH RIVALS (+180)' },
-  { bit: SKILL.SPIN_CHARGE, name: 'SPIN CHARGE', short: 'SPIN', price: 65, cmd: 'CMD: WASD CIRCLE', effect: 'GROUND SPARK SPIN ATTACK (+120)' },
-  { bit: SKILL.AXEL, req: SKILL.SPIN_CHARGE, name: 'TRIPLE AXEL', price: 80, cmd: 'CMD: SPIN CHARGE + SPACE', effect: 'CHAIN: SPIN -> SHOCKWAVE (+600)' },
+  { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 6, cmd: 'CMD: D + D (DOUBLE TAP)', effect: '5X SPEED BURST + SMASH RIVALS' },
+  { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 8, cmd: 'CMD: A + SPACE', effect: 'REVERSE FLIP DODGE (+220)' },
+  { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 10, cmd: 'CMD: W/S TAP + SPACE', effect: 'LATERAL LANE ROLL JUMP (+200)' },
+  { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 12, cmd: 'CMD: DASH + SPACE', effect: 'CHAIN: DASH -> FRONT FLIP (+250)' },
+  { bit: SKILL.DRIFT, name: 'HOT DRIFT', price: 15, cmd: 'CMD: A-W-A / W-A-W PUMP', effect: 'FLAME SLIDE + SMASH RIVALS (+180)' },
+  { bit: SKILL.SPIN_CHARGE, name: 'SPIN CHARGE', short: 'SPIN', price: 18, cmd: 'CMD: WASD CIRCLE', effect: 'GROUND SPARK SPIN ATTACK (+120)' },
+  { bit: SKILL.AXEL, req: SKILL.SPIN_CHARGE, name: 'TRIPLE AXEL', price: 24, cmd: 'CMD: SPIN CHARGE + SPACE', effect: 'CHAIN: SPIN -> SHOCKWAVE (+600)' },
 ];
 function missingSkill(skill, skills) {
   if (!skill.req || (skills & skill.req)) return null;
@@ -167,15 +168,15 @@ export class Game {
     if (!s || s.banked) return;
     s.banked = true;
     this.syncSeeds();
-    if (s.boss?.result) this.save.seeds = (this.save.seeds + 25) >>> 0;
-    this.bestTime = Math.max(this.bestTime, s.survive);
+    if (s.boss?.result === 'win' && !s.boss.hp) this.save.seeds = (this.save.seeds + 25) >>> 0;
+    if (!s.boss) this.bestTime = Math.max(this.bestTime, s.survive);
     this.save.best = Math.max(this.save.best, s.score); // legacy web high score, separate from the BEST clock
     this.persist();
   }
 
   beginVictory() {
     const s = this.sim;
-    this.rank = s.boss?.result === 'win' ? 'S' : rankFor(s.score, s.hits);
+    this.rank = s.boss?.counters ? 'S' : rankFor(s.score, s.hits);
     Object.assign(s.p, { panic: 0, vr: 0, vy: 0, h: 0, pose: POSE.RUN, running: true, spinYaw: 0 });
     Object.assign(s, { attack: ATK.NONE, coast: 0, dashSpeed: 0, chargeT: 0, driftDir: 0,
       driftHot: false, trickTimer: 0, flash: 0, shake: 0, slowmo: 1, slowT: 0, cine: null, shock: null });
@@ -306,7 +307,7 @@ export class Game {
     let slot = -1;
     if (state === STATE.TITLE) slot = SFX.BGM_TITLE;
     else if (state === STATE.SHOP) slot = SFX.BGM_SHOP;
-    else if (state === STATE.CLEAR || (state === STATE.BOSS && s.boss.result)) slot = SFX.BGM_CLEAR;
+    else if (state === STATE.CLEAR || (state === STATE.BOSS && s.boss.result === 'win')) slot = SFX.BGM_CLEAR;
     else if (s) slot = this.mode === 'tutorial' ? SFX.BGM_TUTORIAL : SFX.BGM_LOOP;
     const slow = s && s.slowmo < .95 ? Math.max(s.slowmo, .45) : 1;
     const rate = slot === SFX.BGM_LOOP ? slow * (s.p.panic > .5 ? 1.28 : 1) : 1;
@@ -330,7 +331,7 @@ export class Game {
     const a = this.audio, s = this.sim, B = s.boss;
     const events = new Set(s.events.map(ev => ev.type));
     // Native dispatch is a bitmask. The counter, final hit and defeat share one SPLAT.
-    if (events.has('bossHit') || B?.result) events.add('splat');
+    if (events.has('bossHit') || B?.result === 'win') events.add('splat');
     if (events.has('shock') && (!B || s.attack !== ATK.CHARGE)) { events.add('bump'); events.add('squeak'); }
     if (events.has('eject')) {
       events.delete('squeak');
@@ -453,7 +454,7 @@ export class Game {
     }
     if (advance || s.events.length || s.finished) this.routeSim();
     if (this.syncSeeds()) this.persist();
-    this.bestTime = Math.max(this.bestTime, s.survive);
+    if (!boss) this.bestTime = Math.max(this.bestTime, s.survive);
   }
 
   restart() {
@@ -542,10 +543,11 @@ export class Game {
   tickBoss(inp) {
     const s = this.sim, B = s.boss;
     if (inp.edge.has('R')) { this.restart(); return; }
-    if (B.result && inp.edge.has('SPACE')) { this.beginWipe('boss_clear'); return; }
-    if (B.phase === 0 || B.result) {
+    const won = B.result === 'win' && !B.hp;
+    if (won && inp.edge.has('SPACE')) { this.beginWipe('boss_clear'); return; }
+    if (B.phase === 0 || won) {
       s.step({ held: new Set(), edge: new Set(), rel: new Set() });
-      if (B.result) this.victoryPose();
+      if (won) this.victoryPose();
       else {
         if (B.phase) this.st = this.t = 0;
         this.routeSim();
@@ -553,8 +555,8 @@ export class Game {
       return;
     }
     this.stepSim(inp);
-    if (B.result) this.beginVictory();
-    else if (s.fail) this.updateFailure();
+    if (s.fail) this.updateFailure();
+    else if (B.result === 'win') this.beginVictory();
   }
 
   // ---------------- shop ----------------
@@ -884,6 +886,11 @@ export class Game {
       drawGameOver(r, this.pack, this.stage, s, this.save, this.st);
       r.fog = null;
       r.postGain();
+      if (s.boss?.result === 'timeout') {
+        banner(r, 'TIME UP!', 14, C.CORAL, 3);
+        banner(r, '[R] RETRY   [ESC] TITLE', 45, C.ICE);
+        return;
+      }
       banner(r, 'GAME OVER', 14, C.CORAL, 3);
       hudText(r, 'SCORE', 79, 43, C.GOLD);
       hudNumber(r, s.score, 6, 151, 43);
@@ -1074,7 +1081,7 @@ export class Game {
     const spot = drawDishActors(r, this.pack, s, this.save, !!s.fail);
     if (s.fail) this.drawRagdoll();
     drawOrbs(r, this.pack, s);
-    drawBoss(r, this.pack, B, this.ticks);
+    if (B.result !== 'win' || B.timer < 99) drawBoss(r, this.pack, B, s.tick, s.tilt);
     for (const q of s.particles) r.billboard([q.x, q.y, q.z], 0.05, q.c);
     r.fog = null;
     r.postGain();
@@ -1099,7 +1106,7 @@ export class Game {
       banner(r, 'LORD CHEEKPUFF', H - m + 1, C.CREAM, 2);
       return;
     }
-    if (B.result) {
+    if (B.result === 'win') {
       banner(r, 'BOSS CLEAR!!', 5, C.GOLD, 2);
       banner(r, '+25 SEEDS', 176, C.MINT, 2);
       banner(r, 'SCORE ' + String(s.score).padStart(6, '0') + '   RANK ' + this.rank, 197, C.CREAM, 2);
@@ -1113,19 +1120,32 @@ export class Game {
       r.rect(117 + 14 * i, 4, 11, 1, i < B.hp ? [255,176,138] : [117,80,92]);
       r.rect(117 + 14 * i, 5, 11, 6, i < B.hp ? C.CORAL : [73,51,62]);
     }
-    const ticksLeft = clamp(ROUND_TICKS - B.fight, 0, ROUND_TICKS);
+    hudText(r, 'PHASE', 170, 4, C.GOLD);
+    hudNumber(r, B.wave, 1, 212, 4, C.GOLD);
+    const ticksLeft = clamp(BOSS_FIGHT_TICKS - B.fight, 0, BOSS_FIGHT_TICKS);
     const seconds = Math.ceil(ticksLeft / HZ), ink = seconds <= 5 ? C.CORAL : C.GOLD;
     r.rect(226, 5, 62, 5, C.INK);
     r.rect(227, 6, 60, 3, [0x47,0x3a,0x48]);
-    r.rect(227, 6, Math.ceil(ticksLeft / (ROUND_TICKS / 60)), 3, ink);
+    r.rect(227, 6, Math.ceil(ticksLeft / (BOSS_FIGHT_TICKS / 60)), 3, ink);
     hudText(r, String(seconds).padStart(2, '0') + 'S', 294, 4, ink);
     hudText(r, 'SCORE', 9, 227, C.GOLD);
     hudText(r, String(s.score).padStart(6, '0'), 45, 227, C.CREAM);
     if (s.hits) { hudText(r, 'HITS', 9, 216, C.CORAL); hudNumber(r, s.hits, 2, 57, 216); }
+    const rpm = roundEven(clamp(s.omega * 9.549296586, 0, 200)), c = B.claw;
+    hudText(r, 'RPM', 269, 227, C.CREAM);
+    hudNumber(r, rpm, 3, 311, 227, rpm >= 100 ? C.GOLD : C.ICE);
     if (B.stun > 0) hudText(r, 'STUN!', 145, 227, C.MINT);
-    else if (B.open) {
-      const canSpin = s.ownedSkills & SKILL.SPIN_CHARGE;
-      hudText(r, canSpin ? 'SPIN TO HIT!' : 'SURVIVE 30S!', 124, 227, canSpin ? C.GOLD : C.ICE);
+    else if (c?.phase === 4) {
+      hudText(r, 'STOMP! [SPACE]', 9, 17, C.GOLD);
+      hudText(r, 'OR RAM AT 100 RPM', 109, 227, C.ICE);
+      r.rect(9, 26, 62, 4, C.INK);
+      r.rect(10, 27, Math.ceil((CLAW_WEAK_TICKS + c.warn + c.active - c.age) / 2), 2, C.ICE);
+    } else if (c?.phase === 1 || c?.phase === 2) {
+      const spin = c.kind === CLAW_CENTER_SPIN;
+      const cue = spin ? (B.wave === 3 ? 'FAST SPIN' : 'CENTER SPIN') :
+        c.kind === CLAW_MULTI_SLAM ? 'TRIPLE SLAM ' + c.strike + '/3' : 'CLAW SLAM';
+      hudText(r, cue, 9, 17, c.age < c.warn - 8 ? C.GOLD : C.CORAL);
+      if (spin) hudText(r, '[SPACE] JUMP', 124, 227, C.ICE);
     }
     const feedback = s.caption?.text;
     if (feedback === 'HIT!') hudText(r, feedback, 9, 205, C.MINT);

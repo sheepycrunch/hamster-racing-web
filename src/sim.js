@@ -67,18 +67,38 @@ export const ENEMIES = Object.freeze([
   flags: (options.reverse ? RFLAG.REVERSE : 0) | (options.noScore ? RFLAG.NO_SCORE : 0) |
     (options.biped ? RFLAG.BIPED : 0) | (options.handstand ? RFLAG.HANDSTAND : 0) | (options.train ? RFLAG.TRAIN : 0),
 })));
-const PASSING = new Set([5, 6, 7, 10, 11, 12, 13]);
-const STAGE_PACE = [0, 1, 2, 2, 3, 3, 3, 4];
-const SPAWN_SCALE = 0.86;
-const RESPAWN = [5.5, 5.0, 4.1, 3.3, 2.6];
-const ENTRY_TIMES = [
-  [3.2, 7.2, 11.6, 16.3, 21.5, 26.5],
-  [2.9, 6.4, 10.4, 14.6, 19.3, 23.8],
-  [2.3, 5.2, 8.4, 12, 16, 20.5],
-  [1.6, 3.7, 6.3, 9.2, 12.3, 15.7],
-  [1.05, 2.8, 4.9, 7.4, 10.1, 13],
+const PASSING = new Set([5, 6, 7, 10, 11]);
+const vehicle = ai => ai >= 12 && ai <= 15;
+export const FORM_SOLO = 0, FORM_HORIZONTAL = 1, FORM_VERTICAL = 2, FORM_DIAGONAL = 3,
+  FORM_WALL = 4, FORM_STAGGER = 5;
+const SOLO_GAP_TICKS = 90, GROUP_GAP_TICKS = 270;
+const FINALE_SCALE = .40; // first shot delay and stamina for the 17-type rotation
+const STAGGER_TICKS = 27, HOLD_TICKS = 120, RELEASE_TICKS = 24, MAX_LIVE = 4;
+const FOLLOW_GAP = [.56, .61, .66, .71];
+// Earliest warning tick, then pattern. Shorter final-stage stamina fits
+// all 17 riders in six waves, with a breath between successive ranks.
+const WAVES = [
+  [[132,0], [360,FORM_STAGGER], [732,0], [876,0], [1032,FORM_HORIZONTAL], [1440,0]],
+  [[120,0], [282,0], [432,0], [630,FORM_VERTICAL], [936,0], [1152,FORM_DIAGONAL], [1482,0]],
+  [[108,0], [246,0], [390,0], [636,FORM_WALL], [1002,0], [1224,FORM_STAGGER]],
+  [[102,0], [240,0], [384,0], [612,FORM_STAGGER], [948,0], [1134,FORM_HORIZONTAL], [1470,0]],
+  [[120,FORM_WALL], [498,0], [648,0], [876,FORM_DIAGONAL], [1224,0], [1410,0]],
+  [[90,FORM_VERTICAL], [390,0], [780,FORM_STAGGER], [1122,0], [1302,0], [1458,0]],
+  [[72,0], [210,0], [390,0], [630,0], [900,0], [1130,FORM_STAGGER], [1420,0], [1580,0]],
+  [[72,0], [300,FORM_DIAGONAL], [570,FORM_WALL], [840,FORM_VERTICAL], [1122,FORM_STAGGER], [1410,FORM_STAGGER]],
 ];
-// stage_rosters in rivals.asm, in entry order. Six slots run concurrently.
+// [offset from the player, landing radius]. Staggered riders use their
+// approach bearings for foot runners and trail the player on vehicles.
+const RANKS = [null,
+  [[-2.25,1.2], [-2.25,2.4], [-2.25,3.6]],
+  [[-1.40,2.80], [-2.08,2.80], [-2.76,2.80]],
+  [[-2.55,1.3], [-1.95,2.4], [-1.35,3.5]],
+  // Outside in. The glove and cleaver need the faster outer arc so that
+  // one ordinary jump clears both the body and the trailing strike.
+  [[-1.90,3.75], [-1.90,2.85], [-1.90,1.95], [-1.90,1.05]],
+  [[-1.25,2.25], [-2.15,3.40], [-2.85,1.20]],
+];
+// stage_rosters in rivals.asm, in entry order.
 export const STAGE_ROSTERS = [
   [0, 8, 2, 9, 5],
   [0, 8, 2, 5, 3, 4],
@@ -98,6 +118,7 @@ function bindEnemy(v, ai) {
 function rivalSlot(next, i) {
   return bindEnemy({
     i, state: 0, next, a: 0, r: 0, lane: 0, h: 0, vy: 0, t: 0, speed: 0, spin: 0, stride: 0, gap: 0,
+    form: FORM_SOLO, formTick: 0, pose: POSE.RUN, jumpTick: 0,
     invuln: 0, meleeT: 0, hand: 0, fireCd: 0, shotCd: 0, shotsLeft: 0, lastWave: null, flight: null, tumbleTilt: null,
   }, 0);
 }
@@ -123,20 +144,17 @@ function trackRandom(tick, stream, variant) {
 // Boss orb score rows: radius, angular velocity (rad/s, independent of the saucer), lead (rad).
 export const BOSS_PATTERN = [[2.30, 1.63, 1.46], [3.40, -1.94, -1.67], [1.20, 2.08, 1.83], [2.30, -1.72, -1.52],
   [3.40, 2.26, 1.96], [1.20, -1.85, -1.73], [2.30, 2.19, 2.06], [3.40, -1.59, -1.43]];
-const BOSS_WAVES = [null, { every: 112, ttl: 354, speed: 1.0 }, { every: 90, ttl: 330, speed: 1.23 }, { every: 71, ttl: 310, speed: 1.48 }];
-// claw_attack.inc: lane and side lock on the warning edge, not at contact.
-const SLAM = 1, SWEEP = 2, CLAP = 3;
-const CLAW_TIMES = [null, [39, 5], [36, 25], [42, 15]];
-const CLAW_BEAT = 173, CLAW_FAST = 153;
-const CLAW_SCORE = new Map([
-  [SLAM, 1, 1.20], [SWEEP, 2, 2.25], [CLAP, 3, 3.40],
-  [SLAM, 2, 3.40], [SWEEP, 1, 1.20], [CLAP, 3, 2.25],
-  [SLAM, 1, 2.25], [SWEEP, 2, 3.40], [CLAP, 3, 1.20], [SLAM, 2, 2.25], [SWEEP, 1, 1.20],
-].map(([kind, side, radius], i) => {
-  const beat = i < 3 ? (i+1)*CLAW_BEAT : 3*CLAW_BEAT + (i-2)*CLAW_FAST;
-  const [warn, active] = CLAW_TIMES[kind];
-  return [beat - warn - (kind === SLAM ? 0 : 12), { kind, side, radius, warn, active }];
-}));
+export const BOSS_FIGHT_TICKS = 5400;
+export const CLAW_SLAM = 1, CLAW_CENTER_SPIN = 5, CLAW_MULTI_SLAM = 6;
+export const CLAW_WEAK_TICKS = 120;
+const SLAM_WARN = 39, SLAM_ACTIVE = 5, MULTI_BEAT = 44, SPIN_WARN = 48;
+// gameplay.asm boss_cues. Time within one HP pattern stops on stagger.
+// All orbs retire before a claw can hit, including on a missed repeat.
+const BOSS_WAVES = [null,
+  { loop: 736, first: 31, second: 121, retire: 224, speed: 1, single: 224, multi: 444 },
+  { loop: 784, first: 295, second: 373, retire: 484, speed: 1.23, multi: 490, span: 192, step: .057268616 },
+  { loop: 720, first: 500, second: 555, third: 610, retire: 714, speed: 1.48, multi: 224, span: 144, step: -.087266463 },
+];
 
 export const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 export const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
@@ -357,11 +375,11 @@ export class Sim {
     this.score = 0; this.combo = 1; this.comboTimer = 0; this.comboPop = 0; this.hist = [];
     this.trick = 0; this.trickPts = 0; this.trickTimer = 0; this.laps = 0; this.lapAccum = 0; this.survive = 0;
     this.hits = 0; this.bonkCd = 0; this.flash = 0; this.shake = 0; this.lastKo = 2; this.nearMisses = 0;
-    this.runSeeds = 0; this.seeds = []; this.seedLane = 0; this.seedDue = 0;
+    this.runSeeds = 0; this.seeds = [];
     this.shock = null;                // {x,y,z,r,t}
     this.enemyProjs = []; this.cases = []; this.muzzles = [];
-    this.rosterCursor = 0;
-    this.rivals = ENTRY_TIMES[STAGE_PACE[this.stage]].map((t, i) => rivalSlot(mul(t, SPAWN_SCALE), i));
+    this.rosterCursor = this.waveCursor = this.waveDelay = this.staggerLeft = 0;
+    this.rivals = Array.from({ length: 6 }, (_, i) => rivalSlot(0, i));
     this.caption = null; this.captionT = 0;
     this.slowmo = 1; this.slowT = 0; this.slowCd = 0;
     this.fail = null;                 // {kind:'spinout'|'eject', t, pos, vel, rot, spin}
@@ -372,7 +390,6 @@ export class Sim {
     this.tutDanger = false; this.tutControl = false; this.tutEvade = false;
     this.boss = this.mode === 'boss' ? this._bossInit() : null;
     this._pose(1 / 60);
-    if (this.mode === 'stage') this._seedsFill(true);
   }
 
   // Game.stepSim calls exactly one of these per display frame. A held
@@ -388,7 +405,7 @@ export class Sim {
     if (this.tutFocus && --this.tutFocus) return;
     this._timers(dt);
     if (simulate) this._stepFx(dt);
-    if (this.boss?.result || this.boss?.phase === 0) { this._bossStep(dt); return; }
+    if (this.boss?.result === 'win' || this.boss?.phase === 0) { this._bossStep(dt); return; }
     if (this.finished) { this._jog(dt); return; }
     if (this.fail) {
       if (this.fail.over) {
@@ -408,11 +425,13 @@ export class Sim {
     }
     // game_tick sends an existing crossing straight to physics, even on
     // a held frame. That display tick doesn't advance the survival clock.
-    if (this.mode !== 'tutorial' && f(this.p.r) <= f(SAUCER_R)) {
+    if (this.boss || (this.mode !== 'tutorial' && f(this.p.r) <= f(SAUCER_R))) {
       const tick = this.boss ? ++this.boss.fight : Math.round(this.survive * 60) + 1;
-      this.survive = Math.min(ROUND_TICKS, tick) / 60;
-      if (tick >= ROUND_TICKS) {
-        if (this.boss) this._bossEnd(false);
+      const limit = this.boss ? BOSS_FIGHT_TICKS : ROUND_TICKS;
+      if (this.boss) this.boss.timer = tick;
+      this.survive = Math.min(limit, tick) / 60;
+      if (tick >= limit) {
+        if (this.boss) this._bossTimeout();
         else this._finish();
         return;
       }
@@ -451,9 +470,7 @@ export class Sim {
     if (this.mode === 'tutorial' && this.tutStep >= LESSON.RIM) return this._practice(inp, dt);
     if (this.mode === 'stage') {
       this._seedsStep(dt);
-      if (this.trickTimer === 1.2 && this.trick > TRICK.JUMP) this._dropSeed(false);
       this._laps(dt);
-      this._seedsFill(false);
       const firstEvent = this.events.length;
       this._rivals(dt);
       if (this.events.some((e, i) => i >= firstEvent && e.type === 'bump')) return;
@@ -519,7 +536,7 @@ export class Sim {
   _finish() {
     this._endRun();
     this.finished = true;
-    this.rank = this.boss?.result === 'win' ? 'S' : rankFor(this.score, this.hits);
+    this.rank = this.boss?.counters ? 'S' : rankFor(this.score, this.hits);
     this.p.h = this.flash = this.shake = this.slowT = 0;
     this.p.running = true; this.slowmo = 1;
     this._jog(1 / 60);
@@ -1083,52 +1100,44 @@ export class Sim {
   }
 
   // ---------------- seeds ----------------
-  _seedClear(a, r) {
-    return gap2(a, r, this.p.a, this.p.r) >= f(0.36) &&
-      this.seeds.every(s => gap2(a, r, s.a, s.r) >= f(0.2025));
-  }
-  _seedsFill(now) {
-    if (this.seeds.length > 12) return;
-    if (!now && f(this.survive) < this.seedDue && this.seeds.filter(s => s.state === 1).length >= 3) return;
-    const r = [1.45, 2.40, 3.35][this.seedLane];
-    // Test unwrapped candidates and commit the four slots atomically.
-    let start = sub(this.p.a, 0.92);
-    for (let tries = 0; tries < 8; tries++, start = sub(start, 0.17)) {
-      const arc = [];
-      for (let a = start; arc.length < 4 && this._seedClear(a, r); a = sub(a, 0.55)) arc.push(a);
-      if (arc.length !== 4) continue;
-      for (const a of arc) insertSlot(this.seeds, { state: 1, a: orbit(a, 0), r, h: 0.18, vy: 0 });
-      this.seedLane = (this.seedLane + 1) % 3;
-      this.seedDue = add(this.survive, 4.5);
-      break;
+  // A live rival can pay only on a terminal fall. The player cannot
+  // pick up a rising kernel, so the first one starts at the impact.
+  _dropSeeds(v, smash = false) {
+    if (this.mode !== 'stage' || this.fail) return;
+    const spaced = !v.form || v.form === FORM_STAGGER;
+    const bonus = smash || (this.stage !== 7 && (v.ai >= 12 || (spaced && v.hp > 0)));
+    let prior = -1;
+    for (let n = 0; n < (bonus ? 2 : 1); n++) {
+      if (this.seeds.length === 16) {
+        const landed = this.seeds.findLastIndex(s => s.state === 1);
+        this.seeds.splice(landed >= 0 ? landed : +(prior === 0), 1);
+      }
+      let r = f(clamp(v.r, 1.10, 3.05)), a = f(v.a), step = div(.60, r);
+      for (let i = 0; i < 22; i++, a = sub(a, step)) {
+        // Each seed can block at most one of the 18 fallback sites.
+        if (i === 4) { a = f(v.a); r = f(3.05); step = f(.34906585); }
+        if (this.seeds.every(s => gap2(a, r, s.a, s.r) >= f(.2025))) break;
+      }
+      const seed = { state: 2, a: orbit(a, 0), r, h: add(v.h, .18), vy: f(2.85) };
+      insertSlot(this.seeds, seed);
+      prior = seed.slot;
     }
-  }
-  _dropSeed(fromRun, p = this.p) {
-    if (fromRun) { if (this.runSeeds <= 0) return; this.runSeeds--; }
-    if (this.seeds.length === 16) {
-      const landed = this.seeds.findLastIndex(s => s.state === 1);
-      this.seeds.splice(Math.max(0, landed), 1);
-    }
-    let r = clamp(p.r, 0.95, 3.75), a = sub(p.a, div(0.66, r));
-    // On the outer ring each obstacle blocks at most one of 18 sites.
-    for (let i = 0; i < 36; i++, a = sub(a, 0.34906585)) {
-      if (i === 18) { r = 3.75; a = p.a; }
-      if (this._seedClear(a, r)) break;
-    }
-    insertSlot(this.seeds, { state: 2, a: orbit(a, 0), r, h: add(p.h, 0.18), vy: 2.85, lost: fromRun });
   }
   _seedsStep(dt) {
     const p = this.p;
     let picked = false;
     for (const s of this.seeds) {
-      const angle = add(s.a, mul(this.omega, dt));
+      // Keep the launch readable at high RPM. Spin up only on descent.
+      const speed = s.state === 2 ? mul(this.omega, clamp(mul(s.vy, -.375), 0, 1)) : this.omega;
+      const angle = add(s.a, mul(speed, dt));
       if (s.state === 2) {
+        s.r = add(s.r, mul(sub(CRUISE_RADIUS, s.r), .022));
         s.vy = sub(s.vy, 0.1635); s.h = add(s.h, mul(s.vy, dt));
         if (s.h <= f(0.18)) { s.vy = 0; s.state = 1; }
       }
       if (s.state === 1) s.h = f(f(0.18) + f(0.048) * Math.sin(5.5 * f(this.survive) + angle));
       s.a = orbit(angle, 0);
-      if (!picked && s.vy <= 0 && add(this._trackGap(s.a, s.r, this.omega, dt), sq(sub(add(p.h, 0.18), s.h))) <= f(0.28)) {
+      if (!picked && s.vy <= 0 && add(this._trackGap(s.a, s.r, speed, dt), sq(sub(add(p.h, 0.18), s.h))) <= f(0.28)) {
         s.state = 0; picked = true;
         this.runSeeds++; this.score += 50 * this.combo;
         this.emit('seed');
@@ -1145,25 +1154,103 @@ export class Sim {
         this.lapAccum = sub(this.lapAccum, TAU); this.laps++; this.score += 50;
       } while (this.lapAccum >= f(TAU));
       this.setCaption('LAP COMPLETE!!', 0.9);
-      this._dropSeed(false);
     }
   }
 
   // ---------------- rivals ----------------
-  _spawnRival(v) {
+  _nextWave() {
+    if (this.waveDelay && --this.waveDelay) return;
+    // All three slots were available on the first beat. No other cue can
+    // take one in the meantime, even if the survival clock skips a tick.
+    if (this.staggerLeft) {
+      const member = 3 - this.staggerLeft;
+      this.waveDelay = --this.staggerLeft ? STAGGER_TICKS : GROUP_GAP_TICKS - 2 * STAGGER_TICKS;
+      return { form: FORM_STAGGER, count: 1, member };
+    }
+    const cue = WAVES[this.stage][this.waveCursor];
+    const tick = Math.round(this.survive * 60);
+    if (!cue || tick < cue[0] || tick > 1650) return;
+    const form = cue[1], size = RANKS[form]?.length ?? 1;
+    let live = 0, free = 0;
+    for (const v of this.rivals) {
+      if (v.state === 1 || v.state === 2) live++;
+      if (!v.state && v.next <= this.survive) free++;
+    }
+    if (live + size > MAX_LIVE || free < size) return;
+    this.waveCursor++;
+    this.staggerLeft = form === FORM_STAGGER ? 2 : 0;
+    this.waveDelay = this.staggerLeft ? STAGGER_TICKS : form ? GROUP_GAP_TICKS : SOLO_GAP_TICKS;
+    return { form, count: this.staggerLeft ? 1 : size, member: 0 };
+  }
+
+  _spawnRival(v, form = FORM_SOLO, member = 0) {
     bindEnemy(v, v.ai);
     const bits = trackRandom(this.tick, Math.imul(v.i, 0x85ebca6b), this.rivalSeed);
     const spec = ENEMIES[v.ai], spread = mul(bits & 255, 0.8 / 255);
     Object.assign(v, {
       state: 1, t: 0, r: ENTRY_RADIUS, h: 1.45, vy: div(sub(add(1.35, 1.45), 2 * f(1.45)), ENTRY_TIME),
       speed: 0, stride: 0, gap: 0, flight: null, tumbleTilt: null,
-      a: PASSING.has(v.ai) ? orbit(this.p.a, add(.65, mul(spread, .5))) : add(1.15, spread),
+      a: PASSING.has(v.ai) || vehicle(v.ai) ? orbit(this.p.a, add(.65, mul(spread, .5))) : add(1.15, spread),
       lane: add(MIN_TRACK, mul((bits >>> 8) & 255, 0.010)),
+      form, formTick: 0, pose: POSE.RUN, jumpTick: 0,
       spin: 0, meleeT: 0, hand: 0, invuln: 0, lastWave: null,
-      fireCd: spec.fire ? mul(add(spec.fire, .99), this.stage === 7 ? .30 : 1) : spec.melee || 0,
+      fireCd: spec.fire ? mul(add(spec.fire, .99), this.stage === 7 ? FINALE_SCALE : 1) : spec.melee || 0,
       shotsLeft: 0, shotCd: 0,
     });
+    if (this.stage >= 4 && v.ai >= 13 && v.ai <= 15) {
+      v.lane = f([1.15, 2.44, 3.70][v.ai-13]);
+    } else if (form) {
+      const [angle, lane] = RANKS[form][member];
+      v.lane = f(this.stage === 7 && form === FORM_VERTICAL ? CRUISE_RADIUS : lane);
+      if (form !== FORM_STAGGER || v.ai <= 4 || v.ai === 8) v.a = orbit(this.p.a, angle);
+    }
     this.emit('rivalHop');
+  }
+
+  // Semi-implicit gravity, with the same 22 m/s² as the player's jump.
+  // The board pushes off every 60 ticks, the acrobat turns once in 38 airborne steps.
+  _hopRival(v, dt) {
+    const acrobat = v.ai === 9;
+    if (v.pose !== POSE.JUMP) {
+      if (++v.jumpTick < (acrobat ? 41 : 25)) return false;
+      v.pose = POSE.JUMP;
+      v.jumpTick = 0;
+      v.vy = acrobat ? 7.10 : 6.75;
+    }
+    v.vy = sub(v.vy, GRAV / 60);
+    v.h = add(v.h, mul(v.vy, dt));
+    if (v.h > 0) {
+      if (acrobat) v.spin = add(v.spin, TAU / 38);
+      return false;
+    }
+    v.pose = POSE.RUN;
+    v.spin = v.h = v.vy = 0;
+    return true;
+  }
+
+  _rivalLandingDust(v) {
+    const P = rivalPosition(v, this.tilt);
+    for (const paw of [-1, 1]) {
+      const slot = this.fxSlots.indexOf(0);
+      if (slot < 0) break;
+      this.fxSlots[slot] = 1;
+      const [x,y,z] = worldPoint(add(v.a, div(.14, v.r)), add(v.r, paw * .15), this.tilt, .09);
+      this.dust.push({ slot, paw, kind: 5, c: paw < 0 ? [238,221,194] : [245,234,214],
+        x, y, z, vx: mul(sub(x, P[0]), 7), vz: mul(sub(z, P[2]), 7),
+        vy: paw < 0 ? .68 : .88, life: paw < 0 ? .34 : .37 });
+    }
+  }
+
+  _followRival(v, dt) {
+    // Forward is decreasing angle. Measure the shortest signed error about
+    // the trailing point at tick start, then feed forward the player's turn.
+    const step = this.p.angleStep ?? 0;
+    const rpm = Math.min(1, div(Math.abs(this.omega), OMEGA_MAX));
+    const trail = add(FOLLOW_GAP[v.ai - 12], mul(.12, rpm));
+    const error = shortArc(sub(add(sub(v.a, this.p.a), step), trail));
+    const limit = add(2.4, mul(2.4, rpm));
+    const aim = clamp(sub(div(step, dt), mul(4, error)), -limit, limit);
+    return add(v.speed, clamp(mul(.32, sub(aim, v.speed)), -f(.24), f(.24)));
   }
 
   // rivals.asm running reads the previous attack state before advancing its
@@ -1171,9 +1258,16 @@ export class Sim {
   _runRival(v, dt) {
     const spec = ENEMIES[v.ai], t = add(this.survive, mul(v.i, 1.618034));
     if (!spec.train && !(v.lane >= f(MIN_TRACK))) v.lane = v.r;
-    let speed = 1;
+    const wall = v.form === FORM_WALL;
+    const grouped = v.form && v.form !== FORM_STAGGER;
+    const rank = wall || (grouped && v.formTick < HOLD_TICKS);
+    if (grouped && !wall && v.formTick < HOLD_TICKS + RELEASE_TICKS) v.formTick++;
+    // Fade lane offsets in after the first pass. A slalom could otherwise
+    // jump nearly half a metre sideways on the first independent step.
+    const weave = grouped ? clamp(div(v.formTick - HOLD_TICKS, RELEASE_TICKS), 0, 1) : 1;
+    let speed = 1, landed = false;
     switch (v.ai) {
-      case 0: case 14: // road runner and armored truck use the same sway
+      case 0:
         speed = add(1, mul(0.08, sin(mul(t, 1.3))));
         break;
       case 1:
@@ -1183,15 +1277,15 @@ export class Sim {
         speed = throttle(t, 2.6, 0.6, 1.05);
         break;
       case 3:
-        v.r = add(v.lane, mul(0.16, sin(mul(t, 3.4))));
+        v.r = add(v.lane, mul(weave, mul(0.16, sin(mul(t, 3.4)))));
         if (v.meleeT) speed = 1.85;
         break;
       case 4:
         if (v.meleeT || v.fireCd <= f(0.30)) speed = 0.12;
         break;
-      case 5:
-        v.h = mul(0.28, Math.abs(sin(mul(t, 3.5))));
-        speed = add(1, sub(0.28, v.h));
+      case 5: case 9:
+        if (!wall) landed = this._hopRival(v, dt);
+        if (v.ai === 5) speed = add(1, mul(.28, sub(1, v.h)));
         break;
       case 6:
         v.spin = orbit(v.spin, 14 / 60);
@@ -1199,40 +1293,32 @@ export class Sim {
         break;
       case 7: {
         const phase = mul(t, 0.8) % 1;
-        v.r = add(v.lane, mul(0.48, 2 * Math.abs(sub(2 * phase, 1)) - 1));
+        v.r = add(v.lane, mul(weave, mul(0.48, 2 * Math.abs(sub(2 * phase, 1)) - 1)));
         break;
       }
       case 8:
-        v.r = add(v.r, mul(0.01, sub(1.2, v.r)));
+        if (!rank) v.r = add(v.r, mul(0.01, sub(1.2, v.r)));
         speed = add(0.55, mul(0.45, Math.abs(sin(mul(t, 2.2)))));
         break;
-      case 9: {
-        const phase = mul(t, 2.5);
-        v.h = mul(0.52, Math.abs(sin(phase)));
-        v.spin = 2 * sub(phase, mul(Math.trunc(div(phase, Math.PI)), Math.PI));
-        break;
-      }
       case 10:
-        v.r = add(v.lane, mul(0.30, sin(mul(t, 2.6))));
+        v.r = add(v.lane, mul(weave, mul(0.30, sin(mul(t, 2.6)))));
         speed = add(1, mul(0.16, sin(mul(t, 1.3))));
         break;
       case 11:
-        v.r = add(v.r, mul(0.01, sub(3.4, v.r)));
+        if (!rank) v.r = add(v.r, mul(0.01, sub(3.4, v.r)));
         speed = throttle(t, 3, 0.7, 0.55);
         break;
       case 12:
         v.r = add(v.r, clamp(sub(this.p.r, v.r), -0.0092, 0.0092));
         break;
-      case 15:
-        if (v.fireCd <= f(0.85)) speed = 0;
-        break;
       case 16: break; // fixed-speed convoy
     }
     if ([3, 7, 8, 10, 11, 12].includes(v.ai)) v.r = clamp(v.r, MIN_TRACK, RIVAL_RIM);
-    if (PASSING.has(v.ai)) {
+    if (rank) speed = f(wall ? (this.stage === 7 ? 2.75 : 1.65) : 1.55);
+    else if (vehicle(v.ai) && !this.fail) speed = this._followRival(v, dt);
+    else if (PASSING.has(v.ai)) {
       const step = this.p.angleStep ?? 0;
       const gap = shortArc(add(sub(v.a, this.p.a), step));
-      if (v.ai === 13 && Math.abs(gap) <= f(1.10)) speed = .42;
       speed = mul(spec.speed, speed);
       if (!this.fail) {
         // Positive gaps trail the player. Only RPM reverses a pass.
@@ -1270,6 +1356,7 @@ export class Sim {
       }
     }
     v.a = orbit(v.a, mul(v.speed, dt));
+    if (landed) this._rivalLandingDust(v);
     // A trigger samples the post-orbit pose. Only burning flashes follow it.
     const flash = this.muzzles[v.i];
     if (trigger) this._fireEnemy(v);
@@ -1371,32 +1458,27 @@ export class Sim {
     const lab = this.mode === 'tutorial';
     if (lab && (this.tutStep < LESSON.DODGE || this.tutStep > LESSON.TIRED || this.tutFocus || this.tutFall)) return;
     this._stepCases(dt);
-    const diff = Math.min(div(this.survive, ROUND_SECONDS), 1);
+    const wave = !lab && !this.fail && this._nextWave();
     const fraction = Math.min(div(Math.abs(this.omega), Math.max(omegaMax, 1)), 1);
     const drain = mul(dt, add(0.65, mul(1.85, fraction)));
     for (const v of this.rivals) {
       const flash = this.muzzles[v.i];
       if (flash && ++flash.tick > (flash.type === 15 ? SMOKE_END : FLASH_BURN)) this.muzzles[v.i] = null;
       if (v.state === 0) {
-        if (lab || this.fail) continue;
-        if (v.next === null) {
-          const delay = sub(RESPAWN[STAGE_PACE[this.stage]], mul(1.4, diff));
-          v.next = add(this.survive, mul(delay, SPAWN_SCALE));
-          continue;
-        }
-        if (f(this.survive) < f(v.next)) continue;
+        if (!wave || !wave.count || v.next > this.survive) continue;
         const unlocked = this.stage === 0 && this.survive < 16 ? 2 :
           this.stage >= 1 && this.stage <= 3 && this.survive < 10 ? 3 : this.roster.length;
         // Wrap only on demand so a newly unlocked entry can be next.
         if (this.rosterCursor >= unlocked) this.rosterCursor = 0;
         v.ai = this.roster[this.rosterCursor++];
-        this._spawnRival(v);
+        this._spawnRival(v, wave.form, wave.member++);
+        wave.count--;
       } else if (v.state === 3) {
         v.t = countdown(v.t, dt);
         if (!v.t) {
           // retire emits at the last R_WORLD, before this frame's reprojection.
           this._emitAt(rivalPosition(v, v.tumbleTilt ?? this.tilt), 0x04fff6df, 9);
-          v.state = 0; v.t = v.h = v.vy = 0; v.next = null;
+          v.state = 0; v.t = v.h = v.vy = 0; v.next = 0;
           continue;
         }
         v.speed = mul(v.speed, 0.955); v.spin = add(v.spin, 0.31);
@@ -1422,20 +1504,21 @@ export class Sim {
       if (v.state === 1) {
         if (v.t < sub(ENTRY_TIME, 1e-5)) {
           const u = div(v.t, ENTRY_TIME), arc = add(1.45, mul(1.35, u));
-          v.r = add(ENTRY_RADIUS, mul(sub(v.lane, ENTRY_RADIUS), u));
+          v.r = v.form && v.form !== FORM_STAGGER ? v.lane : add(ENTRY_RADIUS, mul(sub(v.lane, ENTRY_RADIUS), u));
           v.h = mul(arc, sub(1, u));
           v.vy = div(sub(add(1.35, 1.45), 2 * arc), ENTRY_TIME);
           continue;
         }
         v.state = 2; v.t = v.h = v.vy = v.gap = 0; v.r = v.lane;
       } else {
-        const spec = ENEMIES[v.ai], budget = mul(spec.stamina, !lab && this.stage === 7 ? 0.30 : 1);
+        const spec = ENEMIES[v.ai], budget = mul(spec.stamina, !lab && this.stage === 7 ? FINALE_SCALE : 1);
         const wasSweating = v.sweat;
         v.sweat = v.t >= mul(budget, 0.90) && v.t < budget;
         v.flags = spec.flags | (v.sweat ? RFLAG.SWEAT : 0);
         if (lab && v.sweat && !wasSweating) this._focus(90);
         if (v.t >= budget) {
           this._knock(v, 2.9, 2.8);
+          this._dropSeeds(v);
           continue;
         }
         this._runRival(v, dt);
@@ -1520,7 +1603,7 @@ export class Sim {
     const c = mul(0.202, add(1, v.scale)), band = sq(add(c, 0.23));
     // Only the live dash and spin extend contact. The near-miss band stays fixed.
     const reach = this.mode === 'tutorial' ? c : extendedAttack(this.attack) ? mul(c, ATTACK_REACH) :
-      this._attacking() ? c : mul(c, .73);
+      this._attacking() ? c : v.form === FORM_WALL ? f(.47) : mul(c, .73);
     if (d2 <= sq(reach)) {
       if (this.mode === 'tutorial') {
         if (this.tutFocus) return;
@@ -1558,6 +1641,7 @@ export class Sim {
     this.comboTimer = COMBO_TIME;
   }
   _knock(v, speed, vy) {
+    v.pose = POSE.RUN;
     v.state = 3; v.t = 1.2; v.speed = speed; v.vy = vy; v.spin = 0.31;
     v.tumbleTilt = this.tilt;
   }
@@ -1583,7 +1667,7 @@ export class Sim {
     if (spec.noScore || spec.train || this.lastKo <= 1) this._comboUp();
     this.comboTimer = COMBO_TIME; this.lastKo = 0;
     this.setCaption('RIVAL SMASHED!!', 0.88);
-    if (!spec.noScore && !v.hp) this._dropSeed(false, v);
+    if (!v.hp) this._dropSeeds(v, true);
     this._strike(point, 0x0740dfff);
     this._emitAt(point, spec.train || this.attack === ATK.DRIFT ? 0x03ff4810 : 0x04ffed48, 16);
     this.emit('bump');
@@ -1593,11 +1677,11 @@ export class Sim {
     this.bonkCd = BONK_SECONDS; this.flash = 0.65; this.shake = 0.45; this.hits++; this.combo = 1; this.hist = []; this.comboTimer = 0;
     this.comboPop = 0; this.lastKo = 2;
     this.score = Math.max(0, this.score - 2500);
-    this._dropSeed(true);
+    if (this.runSeeds > 0) this.runSeeds--;
     p.vr = Math.min(f(2.15), mul(4, sub(SAUCER_R, p.r)));
     p.stability = f(p.stability) <= f(.55) ? 0 : sub(p.stability, .30);
     this.omega = Math.max(2.2, mul(this.omega, .70));
-    if (v) this._knockOut(v);
+    if (v) { this._knockOut(v); this._dropSeeds(v); }
     this._strike(point, p.stability ? 0x06ff6a22 : 0x08ff3479);
     this._emitAt(this.playerPos(), 0x03ff9146, 12);
     this._emitAt(this.playerPos(), 0x04ffed48, 8);
@@ -1770,7 +1854,8 @@ export class Sim {
 
   // ---------------- Lord Cheekpuff ----------------
   _bossInit() {
-    return { phase: 0, timer: 0, fight: 0, hp: 3, wave: 1, throwCd: 31, laughT: 0, open: false, stun: 0, throwT: 0,
+    return { phase: 0, timer: 0, fight: 0, beat: 0, counters: 0, hp: 3, wave: 1,
+      throwCd: BOSS_WAVES[1].first, laughT: 0, open: false, stun: 0, throwT: 0,
       pattern: 0, dodges: 0, yaw: Math.PI, x: 0, y: 2.56, z: 0, lean: 0, chuckle: 0, cast: 0, bank: 0, orbs: [], claw: null, result: null, exitT: 0 };
   }
   bossLaugh() { this.boss.laughT = 31; this.emit('laugh'); }
@@ -1793,7 +1878,7 @@ export class Sim {
       else this._bossAct();
       return;
     }
-    if (B.result) {
+    if (B.result === 'win') {
       if (B.timer < 99) {
         B.exitT = ++B.timer;
         B.yaw = add(B.yaw, mul(B.exitT, 0.0035)); B.bank = mul(B.exitT, 0.013);
@@ -1803,28 +1888,17 @@ export class Sim {
       return;
     }
 
-    const t = ++B.timer;
-    if (t === ROUND_TICKS / 3 || t === ROUND_TICKS * 2 / 3) {
-      B.wave++; B.phase = 2; this.bossLaugh();
-    }
-    // boss_perch checks the stun before decrementing it. Each 450-tick
-    // phrase has one 91-tick opening, including the two endpoint ticks.
+    const t = B.timer;
     const sway = Math.sin(f(0.019) * t);
     B.x = f(f(1.13) * sway); B.bank = f(f(0.025) * sway);
     B.z = f(f(2.48) + f(0.22) * Math.sin(f(0.038) * t));
     B.y = f(f(2.56) + f(0.675) + f(0.069) * Math.sin(f(0.061) * t));
-    const u = (t % 450) - 240;
-    B.open = false;
-    if (u >= 0 && u <= 162) {
-      const d = Math.min(u, 162 - u), e = ease(div(d, 36));
-      B.x = mul(B.x, sub(1, e));
-      B.y = add(B.y, mul(sub(2.045, B.y), e)); B.z = add(B.z, mul(sub(0.26, B.z), e));
-      B.open = d >= 36 && !B.stun;
-    }
     B.yaw = clamp(mul(0.24, sub(B.x, this.playerPos()[0])), -0.53, 0.53);
     if (B.stun) { B.bank = f(f(0.21) * Math.sin(f(0.236) * B.stun)); B.stun--; }
-    this.bossShockCheck();
-    if (!B.hp) { this._bossEnd(true); return; }
+    if (!B.stun) {
+      B.beat = B.beat % BOSS_WAVES[B.wave].loop + 1;
+      if (B.beat === 1 && B.wave > 1) this.bossLaugh();
+    }
 
     B.cast = 0;
     if (!B.stun) {
@@ -1838,8 +1912,9 @@ export class Sim {
     }
     this._bossAct();
     this._bossOrbs(dt);
-    this._bossClaws();
-    this._recover();
+    this._bossClaws(dt);
+    if (!B.hp) this._bossEnd();
+    else this._recover();
   }
 
   _bossThrow(W) {
@@ -1851,8 +1926,10 @@ export class Sim {
     const from = [add(B.x, add(mul(c, hx), mul(s, hz))), add(B.y, hy), add(B.z, sub(mul(c, hz), mul(s, hx)))];
     // _bossOrbs runs in this same step. The release frame is age zero.
     insertSlot(B.orbs, { active: true, phase: 0, a: orbit(p.a, -row[2]), r: row[0], av: mul(row[1], W.speed),
-      age: -1, ttl: W.ttl, from, pos: from.slice(), pass: false });
-    B.throwCd = W.every; B.throwT = 14;
+      age: -1, ttl: W.retire - B.beat, from, pos: from.slice(), pass: false });
+    const next = B.beat < W.second ? W.second : W.third && B.beat < W.third ? W.third : W.loop + W.first;
+    B.throwCd = next - B.beat;
+    B.throwT = 14;
     this.emit('throw');
   }
   orbTarget(o) { return worldPoint(o.a, o.r, this.tilt, 0.235); }
@@ -1876,8 +1953,7 @@ export class Sim {
       if (g <= f(0.1764) && !o.pass) {
         if (f(p.h) >= f(0.34)) {
           o.pass = true;
-          B.dodges++; this.nearMisses++; this.score += 500;
-          this.setCaption('CLOSE CALL! +500', 0.72); this.emit('nearmiss');
+          this._bossDodge();
         } else if (g <= f(0.099225)) {
           o.pass = true;
           if (this.bonkCd > 0) continue;
@@ -1891,91 +1967,141 @@ export class Sim {
   _bossBonk(point) {
     this.score = Math.max(0, this.score - 2000); this.comboTimer = this.comboPop = 0;
     this.hits++; this.combo = 1; this.hist = [];
-    this.p.vr = Math.min(1.60, mul(4, sub(SAUCER_R, this.p.r)));
+    this.p.vr = Math.min(f(2.15), mul(4, sub(SAUCER_R, this.p.r)));
     this.bonkCd = BONK_SECONDS; this.flash = 0.65; this.shake = 0.42;
     this.setCaption('BONK! -2000', 0.72); this.emit('bump');
     this._strike(point, 0x06ff6a22, true);
   }
-  _bossClaws() {
-    const B = this.boss;
-    if (!B.claw) {
-      const cue = CLAW_SCORE.get(B.timer);
-      if (!cue || B.stun) return;
-      B.claw = { ...cue, angle: this.p.a, age: 0, hit: false, retract: 0, hands: [] };
-    } else B.claw.age++;
-    const c = B.claw, t = c.age - c.warn;
-    c.target = worldPoint(c.angle, c.radius, this.tilt);
-    if (c.retract || B.stun || t >= c.active) {
-      // A counter can interrupt a partial reach. Ease back from that pose.
+  _bossDodge() {
+    this.boss.dodges++; this.nearMisses++; this.score += 500;
+    this.setCaption('CLOSE CALL! +500', .72); this.emit('nearmiss');
+  }
+  _bossClaws(dt = 1 / 60) {
+    const B = this.boss, W = BOSS_WAVES[B.wave], p = this.p;
+    let c = B.claw;
+    if (!c) {
+      if (B.stun) return;
+      const kind = B.beat === W.single ? CLAW_SLAM : B.beat === W.multi ? CLAW_MULTI_SLAM :
+        W.span && B.beat === 1 ? CLAW_CENTER_SPIN : 0;
+      if (!kind) return;
+      const spin = kind === CLAW_CENTER_SPIN, multi = kind === CLAW_MULTI_SLAM;
+      c = B.claw = {
+        kind, side: multi || (spin && W.step < 0) ? 2 : 1, strike: multi ? 1 : 0,
+        radius: spin ? 4 : multi ? 0 : clamp(f(p.r), f(.95), f(3.8)),
+        angle: f(p.a), base: spin ? sub(p.a, Math.sign(W.step) * 2.35619449) : 0,
+        age: 0, warn: spin ? SPIN_WARN : SLAM_WARN, active: spin ? W.span + 1 : SLAM_ACTIVE,
+        hit: false, retract: 0, hands: [], from: null,
+      };
+    } else {
+      c.age++;
+      if (c.phase !== 3 && c.strike && c.strike < 3 && c.age === MULTI_BEAT) {
+        c.from = c.hands[0];
+        c.age = 0; c.hit = false; c.strike++;
+        c.radius = c.strike === 2 ? CRUISE_RADIUS : clamp(f(p.r), f(.95), f(3.8));
+        c.angle = f(p.a);
+      }
+    }
+    const spin = c.kind === CLAW_CENTER_SPIN, t = c.age - c.warn;
+    if (c.phase === 3 || t >= c.active + (spin ? 0 : CLAW_WEAK_TICKS)) {
+      B.open = false;
       if (c.retract === 18) { B.claw = null; return; }
       c.phase = 3;
-      c.blend = mul(ease(div(c.age-c.retract-1, 16)), ease(div(18-c.retract, 18)));
-      c.retract++;
-      for (const hand of c.hands) {
-        hand[1] = add(hand[1], .055);
-        hand[3] = Math.min(1, add(hand[3], .055));
-      }
+      c.blend = ease(div(18 - c.retract++, 18));
+      const hand = c.hands[0];
+      hand[1] = add(hand[1], .055);
+      hand[3] = Math.min(1, add(hand[3], .055));
       return;
     }
-    c.phase = t < 0 ? 1 : 2;
-    c.blend = ease(div(c.age, 16));
-    const slam = c.kind === SLAM, sweep = c.kind === SWEEP;
-    let arc = slam ? 0 : .9, lift = .28, open = 1;
+    if (spin) {
+      c.angle = add(c.base, mul(Math.max(0, t), W.step));
+      while (c.angle < 0) c.angle = add(c.angle, TAU);
+      while (c.angle >= f(TAU)) c.angle = sub(c.angle, TAU);
+    }
+    c.target = worldPoint(c.angle, c.radius, this.tilt);
+    c.phase = t < 0 ? 1 : t < c.active ? 2 : 4;
+    c.blend = 1;
+    const hand = c.hands[0] = [...c.target, 0];
+    hand[1] = add(hand[1], .28);
     if (t < 0) {
-      const drop = sq(Math.max(0, add(1, div(t, 8))));
-      lift = add(lift, mul(sub(1, drop), slam ? 2.2 : .62));
-      open = slam ? sub(1, drop) : sweep ? sub(1, .5*drop) : 1;
-    } else if (slam) open = 0;
-    else if (sweep) {
-      arc = mul(.9, sub(1, div(t, 12)));
-      open = .5;
-    } else {
-      const close = sq(Math.min(1, div(t, 12)));
-      open = sub(1, close);
-      arc = add(mul(.9, open), div(mul(.16, close), c.radius));
+      const reach = ease(div(c.age, 16));
+      hand[3] = sub(1, sq(Math.max(0, add(1, div(t, 8)))));
+      if (!spin) hand[1] = add(hand[1], mul(2.2, hand[3]));
+      if (c.from) {
+        for (let i = 0; i < 4; i++) hand[i] = add(c.from[i], mul(sub(hand[i], c.from[i]), reach));
+      } else c.blend = reach;
+      return;
     }
-    const [x, y, z] = this.playerPos();
-    c.hands.length = 0;
-    for (const sign of [-1, 1]) {
-      if (!(c.side & (sign < 0 ? 1 : 2))) continue;
-      const hand = worldPoint(add(c.angle, sign*arc), c.radius, this.tilt, lift);
-      c.hands.push([...hand, open]);
-      if (t < 0 || c.hit || this.bonkCd > 0) continue;
-      const dx = sub(x, hand[0]), dy = sub(add(y, .28), hand[1]), dz = sub(z, hand[2]);
-      if (add(add(sq(dx), sq(dy)), sq(dz)) <= f(.1089)) {
-        c.hit = true;
-        this._bossBonk(hand);
-      }
+
+    // Test the same moving spoke as the 3D links, all the way to r=4.
+    const radius = spin ? Math.min(f(p.r), 4) : c.radius;
+    const gap = this._trackGap(c.angle, radius, spin ? mul(W.step, 60) : 0, dt);
+    B.open = c.phase === 4;
+    if ((!c.strike || c.strike === 3) && this.bossShockCheck(gap, spin ? [0, 1.4, 0] : hand)) return;
+    if (B.open) return;
+    if (spin) {
+      if (gap >= f(.5625)) c.hit = false;
+      if (c.hit || gap > f(.1225)) return;
+      c.hit = true;
+      if (f(p.h) >= f(.42)) this._bossDodge();
+      else if (!this.bonkCd) this._bossBonk(worldPoint(c.angle, radius, this.tilt, .28));
+      return;
     }
-    if (slam && !t && !c.hit) {
+    if (!c.hit && !this.bonkCd && add(gap, sq(p.h)) <= f(.1089)) {
+      c.hit = true;
+      this._bossBonk(hand.slice(0, 3));
+    } else if (!t && !c.hit) {
       this.shake = Math.max(this.shake, .16);
-      this._strike(c.hands[0].slice(0, 3), 0x06ffae41, true);
+      this.emit('bump');
+      this._strike(hand.slice(0, 3), 0x06ffae41, true);
     }
   }
-  bossShockCheck() {
-    const B = this.boss;
-    if (!(this.ownedSkills & SKILL.SPIN_CHARGE) || !B || !B.open || B.result) return;
-    if (!this.shock) {
-      if (this.attack !== ATK.CHARGE) return;
-      this._shockwave(true);
+  bossShockCheck(gap, target) {
+    const B = this.boss, c = B?.claw, p = this.p;
+    if (!c || !B.hp || B.stun || B.result || (c.phase !== 2 && c.phase !== 4)) return false;
+    let powered = this.attack === ATK.DASH && (this.ownedSkills & SKILL.DASH) && gap <= f(.81);
+    if (!powered && (this.ownedSkills & SKILL.SPIN_CHARGE)) {
+      if (!this.shock && this.attack === ATK.CHARGE) this._shockwave(true);
+      const s = this.shock;
+      if (s) powered = add(sq(sub(s.x, target[0])), sq(sub(s.z, target[2]))) <= sq(add(s.r, .61));
     }
-    const S = this.shock;
-    // Match boss_counter: hit only when the expanding ring reaches the chair.
-    if (add(sq(sub(S.x, B.x)), sq(sub(S.z, B.z))) <= sq(add(S.r, 0.61))) {
-      B.hp--; B.stun = 105; B.throwCd = 36; B.open = false; this.score += 3000;
-      B.throwT = B.laughT = 0;
-      this.setCaption('HIT!', 0.85); this.shake = 0.42; this.emit('bossHit');
-      this._strike([B.x, B.y, B.z], 0x08ffc046, true);
+    if (!powered) {
+      const stomp = p.pose !== POSE.AXEL && p.h > 0 && f(p.h) <= f(.70) && p.vy < 0;
+      const ram = !p.h && f(this.omega) >= f(OMEGA100);
+      if (!B.open || gap > f(.49) || !(stomp || ram)) return false;
+    } else B.counters++;
+    c.phase = 3;
+    B.open = false; B.stun = 105; B.throwT = B.laughT = B.beat = 0;
+    if (--B.hp) {
+      B.phase = 2; B.wave++;
+      B.throwCd = BOSS_WAVES[B.wave].first;
     }
+    this.score += powered ? 6000 : 3000;
+    this.setCaption('HIT!', .85); this.shake = .42; this.emit('bossHit');
+    this._strike(target.slice(0, 3), 0x08ffc046, true);
+    return true;
   }
-  _bossEnd(win) {
+  _bossDisarm() {
     const B = this.boss;
-    // Survival and a KO both clear the fight. Only the KO guarantees rank S.
-    B.result = win ? 'win' : 'timeout';
-    B.phase = 3; B.timer = 0; B.open = false; B.stun = B.cast = 0;
-    this.score += 9000 + (win ? 35000 : 0);
+    B.open = false;
+    B.stun = B.cast = B.throwT = B.throwCd = B.laughT = 0;
     B.orbs.length = 0;
-    B.claw = null;
+    B.claw = this.shock = null;
+  }
+  _bossTimeout() {
+    this._bossDisarm();
+    this._endRun();
+    this.boss.result = 'timeout';
+    this.fail = { kind: 'timeout', over: true, t: 0 };
+    Object.assign(this.p, { h: 0, pitch: 0, roll: 0, pose: POSE.TITLE, squash: 1 });
+    this.flash = this.shake = 0;
+    this.emit('fail');
+  }
+  _bossEnd() {
+    const B = this.boss;
+    if (B.hp || B.result) return;
+    this._bossDisarm();
+    B.result = 'win'; B.phase = 3; B.timer = 0;
+    this.score += 9000 + (B.counters ? 35000 : 0);
     this._finish();
     this.emit('fanfare');
   }
