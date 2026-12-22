@@ -28,6 +28,8 @@ export const POSE = { RUN: 0, JUMP: 1, FRONT: 2, BACK: 3, AXEL: 4, SIDE: 5, DASH
 export const ATK = { NONE: 0, DASH: 1, DRIFT: 2, CHARGE: 4 };
 const extendedAttack = attack => attack === ATK.DASH || attack === ATK.CHARGE;
 const ATTACK_REACH = 1.5;
+// rivals.asm stomp_top: scaled rider heights above the lane, including mounts.
+const STOMP_TOP = [.62,.63,.80,.81,.83, 1.20,1.42,1.30,.80,.78, 1.31,1.32,1.08,1.16,1.42,1.35,1.20];
 // The retired bit stays unused so existing saves keep every other unlock.
 export const SKILL = { DASH: 1, BACKFLIP: 4, BARREL_ROLL: 8, FRONTFLIP: 16, DRIFT: 32, SPIN_CHARGE: 64, AXEL: 128 };
 export const SKILL_MASK = 0xfd;
@@ -60,7 +62,7 @@ export const ENEMIES = Object.freeze([
   ['MINICAR_PISTOL',42, 1.12,  1.00,  6.5, { fire: 1.35 }],
   ['KEICAR_SMG',    43, 1.18,  1.30,  6.6, { fire: 1.665, burst: 3, interval: 0.1215 }],
   ['TRUCK_MG',      44, 1.24,  0.45, 11.4, { fire: 1.935, burst: 4, interval: 0.094 }],
-  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.16, cannon: true }],
+  ['TANK_CANNON',   45, 1.30,  0.36, 12.0, { reverse: true, fire: 2.16, cannon: true, burst: 3, interval: .30 }],
   ['TRAIN_3CAR',    46, 1.14,  0.72, 11.0, { train: true, hp: 3 }],
 ].map(([name, skin, scale, speed, stamina, options = {}], ai) => Object.freeze({
   name, skin, scale, speed, stamina, prop: ai < 10 ? 22 + ai : 44 + ai, ...options,
@@ -68,13 +70,14 @@ export const ENEMIES = Object.freeze([
     (options.biped ? RFLAG.BIPED : 0) | (options.handstand ? RFLAG.HANDSTAND : 0) | (options.train ? RFLAG.TRAIN : 0),
 })));
 const PASSING = new Set([5, 6, 7, 10, 11]);
-const vehicle = ai => ai >= 12 && ai <= 15;
+const chaser = ai => ai >= 12 && ai <= 14;
+const TANK_LANE = f(2.90);
 export const FORM_SOLO = 0, FORM_HORIZONTAL = 1, FORM_VERTICAL = 2, FORM_DIAGONAL = 3,
   FORM_WALL = 4, FORM_STAGGER = 5;
 const SOLO_GAP_TICKS = 90, GROUP_GAP_TICKS = 270;
 const FINALE_SCALE = .40; // first shot delay and stamina for the 17-type rotation
 const STAGGER_TICKS = 27, HOLD_TICKS = 120, RELEASE_TICKS = 24, MAX_LIVE = 4;
-const FOLLOW_GAP = [.56, .61, .66, .71];
+const FOLLOW_GAP = [.56, .61, .66];
 // Earliest warning tick, then pattern. Shorter final-stage stamina fits
 // all 17 riders in six waves, with a breath between successive ranks.
 const WAVES = [
@@ -130,7 +133,9 @@ export function rivalCars(v) {
   const cars = [v];
   // Preserve the unwrapped float32 angle until track_gap takes the short
   // arc. Wrapping before the subtraction changes which car is closest.
-  for (let i = 1; i < v.hp; i++) cars.push({ ...v, a: add(v.a, div(mul(i, 1.15), v.r)) });
+  const gap = v.middleLost ? mul(v.invuln, 1/.35) : 0;
+  for (let i = 1; i < v.hp; i++)
+    cars.push({ ...v, a: add(v.a, div(mul(add(i, gap), 1.15), v.r)) });
   return cars;
 }
 
@@ -222,13 +227,13 @@ const GUNS = {
   12: { lift: .262, cap: [-.157,.151,.613],   port: [-.203,.166,.330],  eject: [-2.25,3.20,-.68], bore: [0,0,1] },
   13: { lift: .327, cap: [-.960,.300,-.320],  port: [-.685,.321,-.364], eject: [-.85,3.22,-2.12], bore: [-1,0,0] },
   14: { lift: .350, cap: [0,.870,.340],       port: [.081,.842,-.364],  eject: [2.75,3.80,-.55],  bore: [0,.058722,.998274] },
-  15: { lift: .265, cap: [-.254,.287,1.284],  port: [-.391,.256,.446],  eject: [-2.42,4.30,-1.22], bore: [0,.118332,.992974] },
+  15: { lift: .265, cap: [-.254,.287,1.284],  port: [-.391,.256,.446],  eject: [-2.42,4.30,-1.22], bore: [0,.118333676,.992973887] },
 };
 const PISTOL_GRIP = [-.285,.203,.126];
 const FLASH_BURN = 4, TANK_BURN = 5, SMOKE_END = 16;
 
-function gunPose(v, tilt, eject = false) {
-  const gun = GUNS[v.ai], scale = v.scale > 0 ? v.scale : 1;
+function gunFrame(v, tilt, lift = GUNS[v.ai].lift) {
+  const scale = v.scale > 0 ? v.scale : 1;
   const reverse = v.flags & RFLAG.REVERSE;
   const yaw = sub(reverse ? 0 : Math.PI, v.a);
   const bank = f(Math.atan(f(v.r) * f(CUP_SLOPE))) * (reverse ? 1 : -1);
@@ -241,7 +246,41 @@ function gunPose(v, tilt, eject = false) {
   const X = axis(mul(cy, cb), sb, -mul(sy, cb));
   const Y = axis(-mul(cy, sb), cb, mul(sy, sb));
   const Z = axis(sy, 0, cy);
-  const origin = rivalPosition(v, tilt).map((p, i) => add(p, mul(Y[i], gun.lift)));
+  const origin = rivalPosition(v, tilt).map((p, i) => add(p, mul(Y[i], lift)));
+  if (v.ai === 15 && v.tankTarget) {
+    // Solve the projected bore line for a turn around the cup normal.
+    // The cap is left of center and its final tube rises .023 over .193.
+    const { cap, bore } = GUNS[15], k = div(bore[1], bore[2]);
+    const y = sub(cap[1], mul(k, cap[2])), x = mul(cap[0], scale);
+    const e = i => sub(sub(v.tankTarget[i], origin[i]), mul(y, Y[i]));
+    const ex = e(0), ez = e(2);
+    const coefficient = T => add(sub(mul(ex, T[2]), mul(ez, T[0])), mul(mul(k, x), T[1]));
+    const A = coefficient(X), B = coefficient(Z);
+    const C = sub(mul(x, Y[1]), mul(k, sub(mul(ex, Y[2]), mul(ez, Y[0]))));
+    const D = add(sq(A), sq(B));
+    if (D > sq(C)) {
+      // Forward solution of A*sin + B*cos = C. No iterative yaw or lead.
+      const H = f(Math.sqrt(sub(D, sq(C))));
+      const sn = div(add(mul(B, H), mul(A, C)), D), cs = div(sub(mul(B, C), mul(A, H)), D);
+      for (let i = 0; i < 3; i++) {
+        const x = X[i], z = Z[i];
+        X[i] = sub(mul(x, cs), mul(z, sn));
+        Z[i] = add(mul(x, sn), mul(z, cs));
+      }
+    }
+  }
+  return { X, Y, Z, origin, scale };
+}
+
+// scene.js uses row-major matrices. Reuse the exact socket frame for the
+// tank mesh, seated rider, cap, ejector and brass velocity.
+export function tankModel(v, tilt, mounted) {
+  const { X, Y, Z, origin: O } = gunFrame(v, tilt, mounted ? GUNS[15].lift : 0);
+  return [X[0],Y[0],Z[0],O[0], X[1],Y[1],Z[1],O[1], X[2],Y[2],Z[2],O[2], 0,0,0,1];
+}
+
+function gunPose(v, tilt, eject = false) {
+  const gun = GUNS[v.ai], { X, Y, Z, origin, scale } = gunFrame(v, tilt);
   function project([x, y, z], i) {
     return add(add(mul(X[i], x), mul(Y[i], y)), mul(Z[i], z));
   }
@@ -258,21 +297,56 @@ function gunPose(v, tilt, eject = false) {
 function laneRound(v, muzzle, tilt) {
   // The flash stays on the barrel. Project its azimuth onto the firing
   // lane once, including side-mounted and overhanging weapons.
-  const cap = {}, cannon = ENEMIES[v.ai].cannon;
+  const cap = {};
   surfaceBelow(muzzle, tilt, cap, false);
   let a = f(cap.a);
   if (a < 0) a = add(a, TAU);
-  const reverse = v.ai === 13 || (v.flags & RFLAG.REVERSE); // rear-window SMG and tank
+  const reverse = v.ai === 13 || (v.flags & RFLAG.REVERSE); // rear-window SMG
   const r = f(v.r), av = div(reverse ? 3.795 : -3.795, r);
   const world = worldPoint(a, r, tilt), h = Math.max(f(.12), sub(muzzle[1], world[1]));
-  const flight = f((cannon ? 1.25 : .80) / 1.10);
-  const vy = cannon ? sub(mul(4.905, add(flight, 1 / 60)), div(sub(h, .20), flight)) : div(sub(.22, h), flight);
-  const dy = mul(cannon ? sub(vy, .1635) : vy, 1 / 60);
+  const flight = f(.80 / 1.10);
+  const vy = div(sub(.22, h), flight);
+  const dy = mul(vy, 1 / 60);
   const next = worldPoint(add(a, mul(av, 1 / 60)), r, tilt, dy);
   const dir = next.map((x, k) => sub(x, world[k]));
   world[1] = add(world[1], h);
-  return { type: v.ai, kind: cannon ? 'cannon' : 'bullet', a, r, av, vr: 0,
+  return { type: v.ai, kind: 'bullet', a, r, av, vr: 0,
     h, vy, ttl: add(flight, .35), world, dir, age: -1 };
+}
+
+function cannonSurface(q, tilt) {
+  const floor = surfaceBelow(q.world, tilt, q);
+  q.r = f(q.r);
+  q.a = f(q.a);
+  if (q.a < 0) q.a = add(q.a, TAU);
+  return floor;
+}
+
+function cannonRound(v, world, tilt, floor) {
+  // Every trigger snapshots a new chord, aiming at standing height even
+  // when the player is jumping. No player or tank state is kept on the round.
+  const dx = sub(v.tankTarget[0], world[0]), dz = sub(v.tankTarget[2], world[2]);
+  const rate = div(3.795, Math.sqrt(Math.max(f(.00001), add(sq(dx), sq(dz)))));
+  const vx = mul(dx, rate), vz = mul(dz, rate), vy = mul(sub(add(floor, .20), world[1]), rate);
+  const q = { type: 15, kind: 'cannon', av: 0, vr: 0, vx, vy, vz, startY: world[1],
+    ttl: 3, world, dir: [vx,vy,vz].map(x => mul(x, 1/60)), age: -1 };
+  q.h = sub(world[1], cannonSurface(q, tilt));
+  return q;
+}
+
+function cannonGap(q, player, previous, dt) {
+  // Sweep the relative world-space segment. Angular lane contact is
+  // singular near the spindle and misses dashes across the line of fire.
+  const d = q.world.map((x,i) => sub(x, player[i]));
+  d[1] = sub(d[1], .20);
+  const step = q.dir.map((x,i) => sub(x, mul(mul(sub(player[i], previous[i]), 60), dt)));
+  const dot = (a,b) => add(add(mul(a[0],b[0]), mul(a[1],b[1])), mul(a[2],b[2]));
+  const along = dot(step, d), len2 = dot(step, step);
+  if (along > 0 && len2 >= f(.00001)) {
+    const t = Math.min(1, div(along, len2));
+    for (let i = 0; i < 3; i++) d[i] = sub(d[i], mul(step[i], t));
+  }
+  return dot(d, d);
 }
 
 // ragdoll.asm: torso, head, cheeks, front and rear paws. The last three
@@ -401,6 +475,16 @@ export class Sim {
     this.events.length = 0;
     ++this.tick;
     if (this.rimFocus) { --this.rimFocus; return; }
+    const shake = this.shake;
+    this._advanceFrame(inp, dt, simulate);
+    // The crossing can occur before input buffering or during physics.
+    if (this.rimFocus && !this.boss) {
+      this.shake = shake;
+      this.flash = 0;
+    }
+  }
+
+  _advanceFrame(inp, dt, simulate) {
     this.time = this.tick / 60;
     if (this.tutFocus && --this.tutFocus) return;
     this._timers(dt);
@@ -461,6 +545,7 @@ export class Sim {
       }
     } else this.bonkCd = countdown(this.bonkCd, dt);
     this.p.prevA = this.p.a; this.p.prevR = this.p.r;
+    if (this.enemyProjs.some(q => q.kind === 'cannon')) this.p.prevWorld = this.playerPos();
     if (this.mode !== 'tutorial' && this.rimGrace >= RIM_TICKS - 1 && f(this.p.r) > f(SAUCER_R)) {
       this._failEject();
       return;
@@ -485,7 +570,8 @@ export class Sim {
     if (!this.rimSweatSeen) {
       this.rimSweatSeen = true;
       this.rimFocus = RIM_FOCUS_TICKS;
-      this.flash = this.shake = 0;
+      if (this.boss) this.flash = this.shake = 0;
+      else this.rimPoseTick = this.tick;
     }
     return ++this.rimGrace;
   }
@@ -1190,15 +1276,19 @@ export class Sim {
     Object.assign(v, {
       state: 1, t: 0, r: ENTRY_RADIUS, h: 1.45, vy: div(sub(add(1.35, 1.45), 2 * f(1.45)), ENTRY_TIME),
       speed: 0, stride: 0, gap: 0, flight: null, tumbleTilt: null,
-      a: PASSING.has(v.ai) || vehicle(v.ai) ? orbit(this.p.a, add(.65, mul(spread, .5))) : add(1.15, spread),
+      a: PASSING.has(v.ai) || chaser(v.ai) ? orbit(this.p.a, add(.65, mul(spread, .5))) : add(1.15, spread),
       lane: add(MIN_TRACK, mul((bits >>> 8) & 255, 0.010)),
       form, formTick: 0, pose: POSE.RUN, jumpTick: 0,
-      spin: 0, meleeT: 0, hand: 0, invuln: 0, lastWave: null,
+      spin: 0, meleeT: 0, hand: 0, invuln: 0, lastWave: null, middleLost: false,
       fireCd: spec.fire ? mul(add(spec.fire, .99), this.stage === 7 ? FINALE_SCALE : 1) : spec.melee || 0,
       shotsLeft: 0, shotCd: 0,
     });
-    if (this.stage >= 4 && v.ai >= 13 && v.ai <= 15) {
-      v.lane = f([1.15, 2.44, 3.70][v.ai-13]);
+    if (spec.cannon) {
+      v.a = orbit(this.p.a, Math.PI);
+      v.r = v.lane = TANK_LANE;
+      v.tankTarget = this.playerPos();
+    } else if (this.stage >= 4 && (v.ai === 13 || v.ai === 14)) {
+      v.lane = f([1.15, 2.44][v.ai-13]);
     } else if (form) {
       const [angle, lane] = RANKS[form][member];
       v.lane = f(this.stage === 7 && form === FORM_VERTICAL ? CRUISE_RADIUS : lane);
@@ -1258,8 +1348,8 @@ export class Sim {
   _runRival(v, dt) {
     const spec = ENEMIES[v.ai], t = add(this.survive, mul(v.i, 1.618034));
     if (!spec.train && !(v.lane >= f(MIN_TRACK))) v.lane = v.r;
-    const wall = v.form === FORM_WALL;
-    const grouped = v.form && v.form !== FORM_STAGGER;
+    const wall = !spec.cannon && v.form === FORM_WALL;
+    const grouped = !spec.cannon && v.form && v.form !== FORM_STAGGER;
     const rank = wall || (grouped && v.formTick < HOLD_TICKS);
     if (grouped && !wall && v.formTick < HOLD_TICKS + RELEASE_TICKS) v.formTick++;
     // Fade lane offsets in after the first pass. A slalom could otherwise
@@ -1314,8 +1404,15 @@ export class Sim {
       case 16: break; // fixed-speed convoy
     }
     if ([3, 7, 8, 10, 11, 12].includes(v.ai)) v.r = clamp(v.r, MIN_TRACK, RIVAL_RIM);
-    if (rank) speed = f(wall ? (this.stage === 7 ? 2.75 : 1.65) : 1.55);
-    else if (vehicle(v.ai) && !this.fail) speed = this._followRival(v, dt);
+    if (spec.cannon && !this.fail) {
+      // Feed through the player's signed angular velocity. Correct only
+      // the phase error left at tick start, including across the 0/2π seam.
+      const step = this.p.angleStep ?? 0;
+      const error = shortArc(add(sub(v.a, orbit(this.p.a, Math.PI)), step));
+      v.r = TANK_LANE;
+      speed = sub(div(step, dt), mul(12, error));
+    } else if (rank) speed = f(wall ? (this.stage === 7 ? 2.75 : 1.65) : 1.55);
+    else if (chaser(v.ai) && !this.fail) speed = this._followRival(v, dt);
     else if (PASSING.has(v.ai)) {
       const step = this.p.angleStep ?? 0;
       const gap = shortArc(add(sub(v.a, this.p.a), step));
@@ -1360,14 +1457,19 @@ export class Sim {
     // A trigger samples the post-orbit pose. Only burning flashes follow it.
     const flash = this.muzzles[v.i];
     if (trigger) this._fireEnemy(v);
-    else if (flash && flash.tick <= TANK_BURN && flash.type === v.ai) Object.assign(flash, gunPose(v, this.tilt));
+    else {
+      if (spec.cannon) v.tankTarget = this.playerPos();
+      if (flash && flash.tick <= TANK_BURN && flash.type === v.ai) Object.assign(flash, gunPose(v, this.tilt));
+    }
   }
 
   _fireEnemy(v) {
     const type = v.ai;
+    if (type === 15) v.tankTarget = this.playerPos();
     const { world, dir, port, vel } = gunPose(v, this.tilt, true);
     this.muzzles[v.i] = { type, world, dir, tick: 1 };
-    if (this.enemyProjs.length < 16) insertSlot(this.enemyProjs, laneRound(v, world, this.tilt));
+    if (this.enemyProjs.length < 16) insertSlot(this.enemyProjs,
+      type === 15 ? cannonRound(v, world, this.tilt, this.surfaceY()) : laneRound(v, world, this.tilt));
     // A saturated round pool still emits brass. Variation uses no gameplay RNG.
     let slot = 0;
     while (this.cases[slot]) slot++;
@@ -1410,20 +1512,33 @@ export class Sim {
     for (let i = 0; i < this.enemyProjs.length; i++) {
       const q = this.enemyProjs[i];
       const cannon = q.kind === 'cannon';
+      // Unfired shells placed by polar position have no world velocity.
+      const chord = cannon && (q.vx || q.vz);
       q.age = (q.age ?? 0) + 1;
-      if (!q.age) { // first draw on the launch lane, before collision
+      if (!q.age) { // first draw at the launch point, before collision
         this.enemyProjs[keep++] = q;
         continue;
       }
       q.ttl = sub(q.ttl, dt);
-      if (q.ttl <= 1e-5 || q.r <= 0 || q.r > f(SAUCER_R)) continue;
+      if (q.ttl <= 1e-5) continue;
       const previous = q.world ?? worldPoint(q.a, q.r, this.tilt, q.h);
-      q.a = orbit(q.a, mul(q.av, dt));
-      if (cannon) q.vy = sub(q.vy, .1635);
-      q.h = add(q.h, mul(q.vy, dt));
-      if (!cannon) q.h = Math.max(f(.12), q.h);
-      q.world = worldPoint(q.a, q.r, this.tilt, Math.max(0, q.h));
-      if (q.h <= 0) { this._emitAt(q.world, 0x03ffbe42, 7); continue; }
+      if (chord) {
+        q.world = [add(previous[0], mul(q.vx, dt)), 0, add(previous[2], mul(q.vz, dt))];
+        const floor = cannonSurface(q, this.tilt);
+        if (floor <= 0) continue;
+        // Raise only Y over the hub and the far lip. Keep the launch
+        // line independent of any previous height correction.
+        const support = q.r < .65 ? surfaceBelow(q.world, this.tilt, null, true, true) : floor;
+        q.world[1] = Math.max(add(support,.20), add(q.startY, mul(mul(q.age, dt), q.vy)));
+        q.h = sub(q.world[1], floor);
+      } else {
+        if (q.r <= 0 || q.r > f(SAUCER_R)) continue;
+        if (!cannon) {
+          q.a = orbit(q.a, mul(q.av, dt));
+          q.h = Math.max(f(.12), add(q.h, mul(q.vy, dt)));
+        }
+        q.world = worldPoint(q.a, q.r, this.tilt, q.h);
+      }
       q.dir = q.world.map((x, k) => sub(x, previous[k]));
       if (this.fail) {
         this.enemyProjs[keep++] = q;
@@ -1431,7 +1546,9 @@ export class Sim {
       }
       const P = q.world;
       const shattered = wave && add(sq(sub(P[0], wave.x)), sq(sub(P[2], wave.z))) <= sq(wave.r);
-      const d2 = add(this._trackGap(q.a, q.r, q.av, dt), sq(sub(sub(q.h, p.h), 0.20)));
+      const player = chord && this.playerPos();
+      const d2 = chord ? cannonGap(q, player, p.prevWorld ?? player, dt) :
+        add(this._trackGap(q.a, q.r, q.av, dt), sq(sub(sub(q.h, p.h), 0.20)));
       const intercept = extendedAttack(this.attack), base2 = f(cannon ? .09 : .0676);
       const reach2 = intercept ? mul(base2, sq(ATTACK_REACH)) :
         q.age < 18 || this.bonkCd > 0 ? base2 : mul(base2, .5041);
@@ -1502,9 +1619,14 @@ export class Sim {
       }
 
       if (v.state === 1) {
+        if (v.ai === 15) {
+          v.a = orbit(this.p.a, Math.PI);
+          v.speed = div(this.p.angleStep ?? 0, dt);
+          v.tankTarget = this.playerPos();
+        }
         if (v.t < sub(ENTRY_TIME, 1e-5)) {
           const u = div(v.t, ENTRY_TIME), arc = add(1.45, mul(1.35, u));
-          v.r = v.form && v.form !== FORM_STAGGER ? v.lane : add(ENTRY_RADIUS, mul(sub(v.lane, ENTRY_RADIUS), u));
+          v.r = v.ai === 15 || (v.form && v.form !== FORM_STAGGER) ? v.lane : add(ENTRY_RADIUS, mul(sub(v.lane, ENTRY_RADIUS), u));
           v.h = mul(arc, sub(1, u));
           v.vy = div(sub(add(1.35, 1.45), 2 * arc), ENTRY_TIME);
           continue;
@@ -1582,7 +1704,6 @@ export class Sim {
   _rivalContact(v, dt = 1 / 60, cars = rivalCars(v)) {
     if (v.invuln || v.state !== 2) return;
     const p = this.p, spec = ENEMIES[v.ai];
-    if (!this._attacking() && this.bonkCd > 0) { v.gap = -1; return; }
     const trail = this.attack === ATK.DRIFT && this.driftHot && this.driftPoint
       ? worldPoint(...this.driftPoint, this.tilt) : null;
     let d2 = Infinity, closest = v;
@@ -1597,10 +1718,29 @@ export class Sim {
       const gap = this._trackGap(car.a, v.r, v.speed, dt);
       if (gap < d2) { d2 = gap; closest = car; }
     }
+    const c = mul(0.202, add(1, v.scale)), band = sq(add(c, 0.23));
+    if (!this._attacking()) {
+      // Only the rider can be stomped. Keep the current trick through the bounce.
+      if (this.mode === 'stage' && !this.fail && !this.boss &&
+          p.pose >= POSE.JUMP && p.pose <= POSE.SIDE && p.vy < 0 && p.vy < v.vy && d2 <= sq(c)) {
+        const above = sub(sub(p.h, v.h), STOMP_TOP[v.ai]);
+        if (above >= f(-.32) && above <= f(.05)) {
+          p.vy = f(5.6);
+          this.bonkCd = Math.max(this.bonkCd, f(.20));
+          this.lastKo = 0; // The first stomp also advances the combo.
+          this._smash(v, closest);
+          if (!spec.noScore) {
+            this.score += 200;
+            this.setCaption('STOMP! +200', .88);
+          }
+          return;
+        }
+      }
+      if (this.bonkCd > 0) { v.gap = -1; return; }
+    }
     // The extended hit volume follows the glove/blade on the forward tangent.
     if (v.meleeT > 0) d2 = Math.min(d2, this._trackGap(sub(v.a, div(spec.reach, v.r)), v.r, v.speed, dt));
     d2 = add(d2, sq(sub(v.h, p.h)));
-    const c = mul(0.202, add(1, v.scale)), band = sq(add(c, 0.23));
     // Only the live dash and spin extend contact. The near-miss band stays fixed.
     const reach = this.mode === 'tutorial' ? c : extendedAttack(this.attack) ? mul(c, ATTACK_REACH) :
       this._attacking() ? c : v.form === FORM_WALL ? f(.47) : mul(c, .73);
@@ -1649,16 +1789,19 @@ export class Sim {
     v.hp = 0;
     this._knock(v, speed, 5.25);
   }
-  _detachCar(v) {
+  _detachCar(v, struck) {
     if (v.hp <= 1) return false;
-    const tail = rivalCars(v).at(-1);
+    const cars = rivalCars(v), lost = struck ?? cars.at(-1);
+    const point = rivalPosition(lost, this.tilt);
+    v.middleLost = v.hp === 3 && lost.a === cars[1].a;
+    if (lost === v) v.a = orbit(v.a, div(1.15, v.r));
     v.hp--;
-    v.invuln = 0.35; v.gap = -1;
-    this._smashFeedback(v, rivalPosition(tail, this.tilt));
+    v.invuln = f(.35); v.gap = -1;
+    this._smashFeedback(v, point);
     return true;
   }
-  _smash(v) {
-    if (v.invuln || this._detachCar(v)) return;
+  _smash(v, struck) {
+    if (v.invuln || this._detachCar(v, struck)) return;
     this._knockOut(v);
     this._smashFeedback(v);
   }

@@ -1,16 +1,16 @@
 // Inspectable JS state machine for component tests. main.js, preview.mjs
 // and the comparison tools use the shared ASM implementation in runtime.js.
-import { W, H, m4, lerp } from './renderer.js?v=c0621c57';
-import { abi as A, prepareCore } from './core.js?v=c0621c57';
+import { W, H, m4, lerp } from './renderer.js?v=c3517014';
+import { abi as A, prepareCore } from './core.js?v=c3517014';
 import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU,
-  BOSS_FIGHT_TICKS, CLAW_CENTER_SPIN, CLAW_MULTI_SLAM, CLAW_WEAK_TICKS } from './sim.js?v=c0621c57';
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=c0621c57';
-import { Dialogue, SHOT } from './dialogue.js?v=c0621c57';
-import { STORY } from './story_data.js?v=c0621c57';
-import { SFX } from './audio.js?v=c0621c57';
-import { buildLogoMask, LOGO_INK } from './font.js?v=c0621c57';
+  BOSS_FIGHT_TICKS, CLAW_CENTER_SPIN, CLAW_MULTI_SLAM, CLAW_WEAK_TICKS } from './sim.js?v=c3517014';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=c3517014';
+import { Dialogue, SHOT } from './dialogue.js?v=c3517014';
+import { STORY } from './story_data.js?v=c3517014';
+import { SFX } from './audio.js?v=c3517014';
+import { buildLogoMask, LOGO_INK } from './font.js?v=c3517014';
 import { STAGES, TUTORIAL_STAGE, WARDROBE, shopScale, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
-  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=c0621c57';
+  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=c3517014';
 
 const makePreview = await prepareCore();
 const C = { INK: [0x10, 0x0f, 0x1b], CREAM: [0xff, 0xf4, 0xd1], MINT: [0x67, 0xff, 0xac], GOLD: [0xff, 0xdb, 0x56],
@@ -28,13 +28,13 @@ const BOSS_VIEW = { eye: [0, 5.45, -8.10], tgt: [0, 1.95, 0], fov: 1.05, shake: 
 const SLAM_AT = 372, SHINE_AT = 411, HOLD_AT = 444, PAN_AT = 504, TITLE_AT = 576;
 const SHOP_ROOT = ['TALK', 'CUSTOMIZE', 'UPGRADE', 'EXIT'];
 const UPGRADES = [
-  { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 6, cmd: 'CMD: D + D (DOUBLE TAP)', effect: '5X SPEED BURST + SMASH RIVALS' },
-  { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 8, cmd: 'CMD: A + SPACE', effect: 'REVERSE FLIP DODGE (+220)' },
-  { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 10, cmd: 'CMD: W/S TAP + SPACE', effect: 'LATERAL LANE ROLL JUMP (+200)' },
-  { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 12, cmd: 'CMD: DASH + SPACE', effect: 'CHAIN: DASH -> FRONT FLIP (+250)' },
-  { bit: SKILL.DRIFT, name: 'HOT DRIFT', price: 15, cmd: 'CMD: A-W-A / W-A-W PUMP', effect: 'FLAME SLIDE + SMASH RIVALS (+180)' },
-  { bit: SKILL.SPIN_CHARGE, name: 'SPIN CHARGE', short: 'SPIN', price: 18, cmd: 'CMD: WASD CIRCLE', effect: 'GROUND SPARK SPIN ATTACK (+120)' },
-  { bit: SKILL.AXEL, req: SKILL.SPIN_CHARGE, name: 'TRIPLE AXEL', price: 24, cmd: 'CMD: SPIN CHARGE + SPACE', effect: 'CHAIN: SPIN -> SHOCKWAVE (+600)' },
+  { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 6, effect: '5X SPEED + SMASH RIVALS' },
+  { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 8, effect: 'DODGE BACKWARD (+220)' },
+  { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 10, effect: 'ROLL SIDEWAYS (+200)' },
+  { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 12, effect: 'FLIP AFTER DASH (+250)' },
+  { bit: SKILL.DRIFT, name: 'HOT DRIFT', price: 15, effect: 'FLAME SLIDE + SMASH (+180)' },
+  { bit: SKILL.SPIN_CHARGE, name: 'SPIN CHARGE', short: 'SPIN', price: 18, effect: 'SPIN ATTACK (+120)' },
+  { bit: SKILL.AXEL, req: SKILL.SPIN_CHARGE, name: 'TRIPLE AXEL', price: 24, effect: 'LANDING SHOCKWAVE (+600)' },
 ];
 function missingSkill(skill, skills) {
   if (!skill.req || (skills & skill.req)) return null;
@@ -105,6 +105,8 @@ export class Game {
     this.state = state; this.t = 0; this.st = 0; // seconds / ticks in state
     this.storyWipe = this.transition = null;
     this.chase = null;
+    this.playView = null;
+    this.rimReveal = null;
     this.motionFrom = null;
     this.cam.snap = true;
     switch (state) {
@@ -644,7 +646,7 @@ export class Game {
     if (this.transition) this.wipe(this.transition.tick / SHUTTER_TICKS, this.transition.exiting);
   }
 
-  applyCam(eye, tgt, fov, ease, shake = 0, cy = 0, bank = 0, projection = fov) {
+  applyCam(eye, tgt, fov, ease, shake = 0, cy = 0, bank = 0, projection = fov, tick = this.ticks) {
     const c = this.cam;
     if (c.snap || ease === 1) {
       c.eye = eye.slice(); c.tgt = tgt.slice(); c.fov = fov; c.snap = false;
@@ -653,7 +655,7 @@ export class Game {
       c.fov = lerp(c.fov, fov, ease);
     }
     c.shake = shake; c.bank = bank;
-    const hash = Math.imul(this.ticks, 0x9e3779b9) + 0x62a9d9ed;
+    const hash = Math.imul(tick, 0x9e3779b9) + 0x62a9d9ed;
     const sx = -((hash << 16) >> 16) * .000004 * shake * W / 2;
     const sy = (hash >> 16) * .000004 * shake * H / 2;
     // mat4_lookat uses the tilted up-vector (bank,1,0). Raster takes a roll angle.
@@ -760,6 +762,10 @@ export class Game {
 
   trackCamera() {
     const s = this.sim, p = s.p, f = s.fail, tut = this.mode === 'tutorial';
+    if (s.rimFocus && this.chase) {
+      this.rimReveal = this.ticks + s.rimFocus;
+      return;
+    }
     const P = f ? f.pos : s.playerPos();
     let { eye, tgt } = followView(P, s.surfaceY(), tut);
     if (tut && s.tutFocus) {
@@ -797,12 +803,44 @@ export class Game {
     }
     if (this.save.stage === 0) eye[2] = Math.max(-8.50, eye[2]);
     this.chase = { eye, tgt, fov, shake: Math.max(shake, s.shake), tick: this.ticks };
+    if (!tut && this.state === STATE.PLAY) this.playView = this.composePlayView(P);
     this.cam.snap = false;
+  }
+
+  composePlayView(P) {
+    const s = this.sim;
+    let { eye, tgt, fov, shake, tick } = this.chase, bank = 0;
+    const cut = this.state === STATE.PLAY && !s.fail && s.cine;
+    const shot = cut && CUTS[cut.id];
+    if (shot && cut.t > 0 && cut.dur > 0) {
+      const rem = clamp(cut.t / cut.dur, 0, 1), u = 1 - rem;
+      const weight = (cut.id === 'charge' ? .2 : 1) * smooth(cut.id === 'whip' ? 1.25 * rem : Math.min(3 * rem, 6.5 * u));
+      const [from, sweep, aim] = shot;
+      const speed = clamp(cut.param ?? s.omega / OMEGA_MAX, 0, 1);
+      if (cut.id === 'axel' && u < .25) {
+        eye = eye.map((v,i) => lerp(v, P[i] + [0,.94,-2.44][i], .2));
+        tgt = tgt.map((v,i) => lerp(v, P[i] + [0,.18,0][i], .2));
+        fov = lerp(fov, .85, .2); bank = .076 * .2;
+      }
+      eye = eye.map((v,i) => {
+        const at = P[i] + from[i] + u * sweep[i];
+        return lerp(v, i === 1 ? Math.max(1.57, at) : at, weight);
+      });
+      tgt = tgt.map((v,i) => lerp(v, P[i] + aim[i], weight));
+      fov = lerp(fov, from[3] + u * sweep[3] - .075 * speed, weight);
+      bank = lerp(bank, aim[3], weight);
+    }
+    return { eye, tgt, fov, shake, bank, tick };
   }
 
   stageCamera() {
     const s = this.sim, p = s.p, P = s.playerPos();
-    if (s.rimFocus) {
+    // Hold the last simulation sample even when rendering skipped a tick.
+    if (this.playView && !s.boss && (s.rimFocus || this.ticks === this.rimReveal)) {
+      const { eye, tgt, fov, shake, bank, tick } = this.playView;
+      return this.applyCam(eye, tgt, fov, 1, shake, 0, bank, fov, tick);
+    }
+    if (s.rimFocus && s.boss) {
       this.applyCam([P[0]-2.12, P[1]+1.32, P[2]+1.42], [P[0], P[1]+.39, P[2]], .98, 1);
       return;
     }
@@ -850,27 +888,7 @@ export class Game {
       fov = lens + [0,-.04,-.09,-.025][cut] - .088 * kick;
     } else {
       if (this.cam.snap || this.chase?.tick !== this.ticks) this.trackCamera();
-      ({ eye, tgt, fov, shake } = this.chase);
-      const cut = this.state === STATE.PLAY && !s.fail && s.cine;
-      const shot = cut && CUTS[cut.id];
-      if (shot && cut.t > 0 && cut.dur > 0) {
-        const rem = clamp(cut.t / cut.dur, 0, 1), u = 1 - rem;
-        const weight = (cut.id === 'charge' ? .2 : 1) * smooth(cut.id === 'whip' ? 1.25 * rem : Math.min(3 * rem, 6.5 * u));
-        const [from, sweep, aim] = shot;
-        const speed = clamp(cut.param ?? s.omega / OMEGA_MAX, 0, 1);
-        if (cut.id === 'axel' && u < .25) {
-          eye = eye.map((v,i) => lerp(v, P[i] + [0,.94,-2.44][i], .2));
-          tgt = tgt.map((v,i) => lerp(v, P[i] + [0,.18,0][i], .2));
-          fov = lerp(fov, .85, .2); bank = .076 * .2;
-        }
-        eye = eye.map((v,i) => {
-          const at = P[i] + from[i] + u * sweep[i];
-          return lerp(v, i === 1 ? Math.max(1.57, at) : at, weight);
-        });
-        tgt = tgt.map((v,i) => lerp(v, P[i] + aim[i], weight));
-        fov = lerp(fov, from[3] + u * sweep[3] - .075 * speed, weight);
-        bank = lerp(bank, aim[3], weight);
-      }
+      ({ eye, tgt, fov, shake, bank } = this.playView ?? this.composePlayView(P));
     }
     this.applyCam(eye, tgt, fov, 1, shake, 0, bank);
   }
@@ -912,7 +930,7 @@ export class Game {
     if (!s.rimFocus && this.state === STATE.PLAY && this.mode === 'stage') this.speedLines();
     if (s.flash > 0) impactFlash(r, this.ticks, s.flash);
     if (spot) tutorialSpot(r, spot);
-    this.hudStage();
+    this.hudStage(spot);
   }
 
   drawIntroDrop() {
@@ -973,25 +991,28 @@ export class Game {
   }
 
   // ---------------- stage HUD (hud_font.asm layout) ----------------
-  hudSpeed() {
+  hudSpeed(height = 4) {
     const r = this.r, s = this.sim;
     const speed = clamp(s.omega * 9.549296586, 0, 200);
     const rpm = roundEven(speed), fill = roundEven(speed * .48);
     const rc = rpm < 25 ? C.ICE : rpm < 75 ? C.MINT : rpm < 100 ? C.GOLD : rpm < 150 ? C.ORANGE : C.CORAL;
     hudText(r, 'RPM', 11, 9, C.CREAM);
     hudNumber(r, rpm, 3, 106, 9, rc);
-    r.rect(11, 18, 48, 4, [0x34,0x47,0x58]);
-    r.rect(59, 18, 47, 4, [0x60,0x33,0x3b]);
+    r.rect(11, 18, 48, height, [0x34,0x47,0x58]);
+    r.rect(59, 18, 47, height, [0x60,0x33,0x3b]);
     for (const [lo, hi, color] of RPM_BANDS) {
       if (fill <= lo) break;
-      r.rect(11 + lo, 18, Math.min(hi, fill) - lo, 4, color);
+      r.rect(11 + lo, 18, Math.min(hi, fill) - lo, height, color);
     }
-    for (let x = 16; x < 106; x += 6) r.rect(x, 18, 1, 4, C.INK);
+    for (let x = 16; x < 106; x += 6) r.rect(x, 18, 1, height, C.INK);
   }
 
-  hudStage() {
+  hudStage(spot) {
     const r = this.r, s = this.sim;
-    if (s.rimFocus) return banner(r, 'TOO FAST! SLOW DOWN [A]', 204, C.GOLD, 2);
+    if (s.rimFocus) {
+      const y = spot && spot.y + spot.radius > 196 ? 22 : 204;
+      return banner(r, 'TOO FAST! SLOW DOWN [A]', y, C.GOLD, 2);
+    }
     if (this.mode === 'tutorial') { this.hudTutorial(); return; }
     if (this.state === STATE.INTRO) {
       r.text(this.stage.name, 11, 10, C.GOLD, 2);
@@ -999,14 +1020,19 @@ export class Game {
       r.text('[ESC] TITLE', 244, 223, C.ICE);
       return;
     }
-    this.hudSpeed();
-    const progress = clamp(s.survive / ROUND_SECONDS, 0, 1);
-    const ticksLeft = Math.max(0, roundEven((ROUND_SECONDS - s.survive) * HZ));
-    const tenths = Math.ceil(ticksLeft / 6);
-    hudText(r, 'TIME', 11, 25, C.ICE);
-    hudText(r, (tenths / 10).toFixed(1).padStart(4, '0'), 82, 25, C.CREAM);
-    r.rect(11, 34, 95, 4, BAR_INK);
-    r.rect(11, 34, roundEven(95 * progress), 4, C.ICE);
+    const playing = this.state === STATE.PLAY && !s.boss;
+    this.hudSpeed(playing ? 2 : 4);
+    if (playing) {
+      hudDial(r, s.survive);
+    } else {
+      const progress = clamp(s.survive / ROUND_SECONDS, 0, 1);
+      const ticksLeft = Math.max(0, roundEven((ROUND_SECONDS - s.survive) * HZ));
+      const tenths = Math.ceil(ticksLeft / 6);
+      hudText(r, 'TIME', 11, 25, C.ICE);
+      hudText(r, (tenths / 10).toFixed(1).padStart(4, '0'), 82, 25, C.CREAM);
+      r.rect(11, 34, 95, 4, BAR_INK);
+      r.rect(11, 34, roundEven(95 * progress), 4, C.ICE);
+    }
     hudText(r, 'SCORE', 214, 9, C.GOLD);
     hudNumber(r, s.score, 6, 309, 9);
     hudText(r, 'SEEDS', 214, 20, C.MINT);
@@ -1020,7 +1046,10 @@ export class Game {
       return;
     }
     if (s.combo >= 2) hudCombo(r, s);
-    if (s.slowmo > 0 && s.slowmo < .85) banner(r, 'SLOW-MO', 5, C.ICE);
+    if (s.slowmo > 0 && s.slowmo < .85) {
+      if (playing) hudText(r, 'SLOW-MO', 11, 25, C.ICE);
+      else banner(r, 'SLOW-MO', 5, C.ICE);
+    }
     let failure = '';
     if (s.fail?.kind === 'spinout') {
       failure = 'TOO FAST!! SPINOUT!!';
@@ -1256,7 +1285,7 @@ export class Game {
 
   hudUpgrades() {
     const r = this.r, { seeds, skills } = this.save, cur = this.shop.upgrade;
-    shopBand(r, 158, 29);
+    shopBand(r, 173, 29);
     hudText(r, 'UPGRADES', 10, 15, C.CREAM);
     const balance = 'SEEDS: ' + seeds;
     hudText(r, balance, 310 - r.textW(balance), 15, C.GOLD);
@@ -1271,8 +1300,7 @@ export class Game {
       hudText(r, status, 310 - r.textW(status), y, color);
     });
     const skill = UPGRADES[cur], owned = skills & skill.bit, need = missingSkill(skill, skills);
-    banner(r, skill.cmd, 168, C.ICE, 2);
-    r.center(skill.effect, 194, C.CREAM);
+    r.center(skill.effect, 187, C.CREAM);
     const hint = owned ? '[SPACE] DEMO' : need ? 'NEED ' + need.name : '[SPACE] UNLOCK';
     hudText(r, '[W/S] SELECT', 22, 222, C.ICE);
     hudText(r, hint, (W - r.textW(hint)) / 2, 222, owned ? C.MINT : need ? C.AMBER : C.GOLD);
@@ -1380,6 +1408,45 @@ function dropPose(t, surfaceY) {
 
 const RPM_BANDS = [[0,12,C.ICE], [12,36,C.MINT], [36,48,C.GOLD], [48,72,C.ORANGE], [72,95,C.CORAL]];
 const BAR_INK = [0x33,0x44,0x59];
+
+function hudDial(r, elapsed) {
+  const cx = W / 2, cy = 22, outer = 17, inner = 13;
+  const left = clamp(Math.fround(ROUND_SECONDS - Math.fround(elapsed)), 0, ROUND_SECONDS);
+  const seconds = Math.ceil(left), label = String(seconds);
+  const ink = r.rgb(...C.INK), track = r.rgb(44, 52, 74), lit = r.rgb(...(seconds <= 5 ? C.CORAL : C.GOLD));
+  // Match hud_dial's Q16 ray. The leading edge starts at noon and sweeps clockwise.
+  const angle = TAU * left / ROUND_SECONDS, secondHalf = left > ROUND_SECONDS / 2;
+  const sin = roundEven(Math.sin(angle) * 65536), cos = roundEven(Math.cos(angle) * 65536);
+  for (let y = -outer - 1; y <= outer + 1; y++) {
+    for (let x = -outer - 1; x <= outer + 1; x++) {
+      const d2 = x * x + y * y;
+      if (d2 > (outer + 1) ** 2 + 4) continue;
+      const i = (cy + y) * W + cx + x;
+      if (d2 <= inner ** 2) {
+        // 72% dark blue ink over the live scene. The JS framebuffer is ABGR.
+        const c = r.fb[i];
+        const red = Math.round((7 * (c & 255) + 18 * 14) / 25);
+        const green = Math.round((7 * (c >>> 8 & 255) + 18 * 17) / 25);
+        const blue = Math.round((7 * (c >>> 16 & 255) + 18 * 29) / 25);
+        r.fb[i] = r.rgb(red, green, blue);
+      } else if (d2 < (inner + 1) ** 2 || d2 > outer ** 2) {
+        r.fb[i] = ink;
+      } else {
+        const beforeRay = x * cos + y * sin < 0;
+        const active = x > 0 ? secondHalf || beforeRay : x < 0 ? secondHalf && beforeRay
+          : y < 0 ? left > 0 : secondHalf;
+        r.fb[i] = active ? lit : track;
+      }
+    }
+  }
+  const narrow = Number(label.endsWith('1')) - Number(label.startsWith('1'));
+  const x = cx + 1 - r.textW(label, 2) / 2 + narrow, y = cy - 6;
+  const face = (dx, dy, color) => r.text(label, x + dx, y + dy, color, 2, { shadow: false });
+  face(1, 1, C.INK);
+  face(-1, 0, C.INK); face(1, 0, C.INK);
+  face(0, -1, C.INK); face(0, 1, C.INK);
+  face(0, 0, C.CREAM);
+}
 
 // shaders_fx.asm fx_impact pulses the edge in sync with the fur, keeping the center readable.
 function impactFlash(r, tick, flash) {

@@ -1,9 +1,9 @@
 // 3D scene assembly: hamster 8-segment rig (raster.asm skinning + r_poses), stage arena,
 // shop counter with the rigged clerk, Lord Cheekpuff, FX decals. Pure drawing, no DOM.
-import { actorFX } from './engine_data.js?v=c0621c57';
-import { parseMesh, parseTexture } from './hpk.js?v=c0621c57';
-import { m4, W, H } from './renderer.js?v=c0621c57';
-import { POSE, TRICK, CLAW_SLAM, CLAW_MULTI_SLAM, CLAW_CENTER_SPIN, LESSON, ENEMIES, FORM_WALL, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=c0621c57';
+import { actorFX } from './engine_data.js?v=c3517014';
+import { parseMesh, parseTexture } from './hpk.js?v=c3517014';
+import { m4, W, H } from './renderer.js?v=c3517014';
+import { POSE, TRICK, CLAW_SLAM, CLAW_MULTI_SLAM, CLAW_CENTER_SPIN, LESSON, ENEMIES, FORM_WALL, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, tankModel, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=c3517014';
 
 export const MESH = { HAMSTER: 0, SAUCER: 1, CAGE: 2, HAND: 3, BLANKET: 4, SEED: 5, FLOWER: 6, RIBBON: 7, HEADBAND: 8,
   DRIFT: 9, TUT_LAB: 10, SHOPKEEPER: 18, BOSS_CHAIR: 19, BOSS_HAMSTER: 20, BOSS_ORB: 21, ENEMY_PROP_0: 22,
@@ -450,6 +450,8 @@ export function drawRival(r, pack, v, tilt, coach = false, focused = false) {
   } else if (v.ai === 9) {
     // One forward somersault per hop around the lane-local pivot (4958-4978).
     model = m4.mul(model, m4.about(0, .34, 0, m4.rotX(spin)));
+  } else if (spec.cannon) {
+    model = tankModel(v, tilt, pack.meshes[spec.prop] && pack.textures[TEX.ENEMY_GEAR]?.w === 512);
   } else if (AXLE_LIFT[v.ai]) {
     if (pack.meshes[spec.prop] && pack.textures[TEX.ENEMY_GEAR]?.w === 512)
       model = m4.mul(model, m4.trans(0, AXLE_LIFT[v.ai], 0));
@@ -577,13 +579,23 @@ function drawSweat(r, pack, pose, tick, focus) {
   const crown = Math.trunc(p.y);
   const profile = focus ? FX.tut_arches : FX.sweat_arches;
   const base = (clamp(nearest(p.ppm*v.scale*.05),1,profile.length/32)-1)*32;
+  const rim = pose.rim;
+  const center = focus && pose.player ? projectFx(r, pose.center, 0) : null;
+  let left = p.x, right = p.x, bottom = p.y;
+  function include(x, y) {
+    left = Math.min(left, x); right = Math.max(right, x);
+    p.y = Math.min(p.y, y); bottom = Math.max(bottom, y);
+  }
+  if (rim && center) include(center.x, center.y);
   // Project the live rig to make room for ears, helmet and cab roof.
   function clearance(mesh, bones, half) {
     const transforms = bones.map(b => m4.mul(model,b));
     for (let i=0; i<mesh.vc; i++) {
       const k = i*3;
       const q = r.project(m4.apply(transforms[mesh.seg[i]],mesh.pos[k],mesh.pos[k+1],mesh.pos[k+2]));
-      if (q) p.y = Math.min(p.y, q[1]+Math.max(0,Math.abs(q[0]-p.x)-half));
+      if (!q) continue;
+      if (rim) include(q[0], q[1]);
+      else p.y = Math.min(p.y, q[1]+Math.max(0,Math.abs(q[0]-p.x)-half));
     }
   }
   const half = (profile[base] >> 1)+profile[base+2];
@@ -611,8 +623,16 @@ function drawSweat(r, pack, pose, tick, focus) {
       }
     }
   }
+  if (rim) {
+    // Fit the whole three-column envelope, independent of the pulse phase.
+    left = Math.min(left, p.x - 12); right = Math.max(right, p.x + 12);
+    const top = p.y - 18;
+    const radius = nearest(Math.hypot(right-left, bottom-top)/2) + 5;
+    const edge = radius + 2;
+    return { x: clamp(nearest((left+right)/2), edge, W-1-edge),
+      y: clamp(nearest((top+bottom)/2), edge, H-1-edge), radius };
+  }
   if (focus && pose.player) {
-    const center = projectFx(r, pose.center, 0);
     if (center) return { x: Math.trunc(center.x), y: Math.trunc(center.y), radius: 64 };
   } else if (focus) return { x: Math.trunc(p.x), y: crown, radius: 36 };
 }
@@ -714,9 +734,10 @@ function bossShadows(r, B, tilt, tick) {
 // Approach shadows are at the *landing* radius, even for trailing cars.
 function castDishShadows(r, sim, hidePlayer) {
   const tilt = sim.tilt;
+  const isolate = sim.rimFocus && !sim.boss;
   if (sim.boss) bossShadows(r,sim.boss,tilt,sim.tick);
   else for (const s of sim.seeds) castActor(r,aboveDish(s,tilt),s.h,.38,tilt);
-  for (const v of sim.rivals) {
+  for (const v of isolate ? [] : sim.rivals) {
     if (!v.state) continue;
     const caster = v.state === 1 ? { ...v, r: v.lane, h: 0 } : v;
     for (const car of rivalCars(caster)) {
@@ -733,7 +754,7 @@ function castDishShadows(r, sim, hidePlayer) {
       }
     }
   }
-  for (const q of sim.enemyProjs)
+  for (const q of isolate ? [] : sim.enemyProjs)
     castActor(r,q.world ?? aboveDish(q,tilt),q.h,q.kind === 'cannon' ? .625 : .38,tilt);
   if (sim.fail) {
     const [x,y,z] = sim.fail.pos, floor = trackSurface(x,z,tilt);
@@ -939,12 +960,14 @@ function drawPlayer(r, pack, sim, equip) {
   const tilt = sim.tilt, p = sim.p, pos = sim.playerPos();
   const fitted = p.pose === POSE.DRIFT || p.pose === POSE.CHARGE;
   const frame = fitted ? contactFrame(pos,p,tilt) : p;
-  const rig = hamsterRig({ ...p, tick: sim.tick, driftDir: sim.driftDir });
+  const rim = sim.rimFocus && !sim.boss;
+  const tick = rim ? sim.rimPoseTick : sim.tick;
+  const rig = hamsterRig({ ...p, tick, driftDir: sim.driftDir });
   // physics.asm:1344-1405, raster.asm:1422-1462,6681-6704. Reconstruct
   // ghost links from the moving contact, far to near, with ordered coverage.
   const dash = p.pose === POSE.DASH || sim.dashSpeed > .35;
   const fade = dash ? 1 : clamp((sim.ghosts?.[0]?.life ?? 0) / .25,0,1);
-  if (fade > 0) {
+  if (!rim && fade > 0) {
     const tex = pack.textures[equip?.coat ? 39+equip.coat : TEX.PLAYER];
     const gap = Math.min(.165,.105 + .010*(sim.dashSpeed ?? 0));
     const opacity = [.68,.50,.34,.20];
@@ -958,7 +981,7 @@ function drawPlayer(r, pack, sim, equip) {
         tex: effectTexture(tex,GHOST_INK,(level-1)>>2), ditherLevel: level, unlit: true, zwrite: false });
     }
   }
-  if (sim.driftHot || .68*fade > .02)
+  if (!rim && (sim.driftHot || .68*fade > .02))
     drawFan(r,pack,sim,fitted ? frame : contactFrame(pos,p,tilt),.68*fade);
   const model = stageModel(fitted ? frame.pos : pos,frame,p.pose,p.squash,sim.driftDir);
   // r_ink / INK_HIT (1516-1521,6596-6603). Flash only the pixels won
@@ -973,7 +996,7 @@ function drawPlayer(r, pack, sim, equip) {
   }
   if (sim.rimGrace) {
     const center = [pos[0],pos[1]+.39,pos[2]];
-    return drawSweat(r,pack,{ v: { scale: 1 }, player: true, model, body: rig, center, costume: equip?.costume },
+    return drawSweat(r,pack,{ v: { scale: 1 }, player: true, rim, model, body: rig, center, costume: equip?.costume },
       sim.tick,sim.rimFocus);
   }
 }
