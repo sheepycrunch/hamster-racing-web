@@ -1,4 +1,4 @@
-import { STORY_KR, JOKES } from './story_data.js?v=04a51bc0';
+import { STORY_KR, JOKES } from './story_data.js?v=5c33cd05';
 
 export const SHOT = { WIDE_COUNTER: 0, CLERK_CLOSE: 1, HAMSTER_REACT: 2, CUSTOMIZE_ORBIT: 3 };
 
@@ -32,15 +32,15 @@ export class Dialogue {
     this.idx = i; this.chars = 0; this.done = false; this.wait = 0; this.bob = 0;
     this.age = 0;
     this.shot = this.line.shot;
-    this.hooks.onRest?.();
+    this.hooks.onRest?.(i > 0);
   }
   /** Advance one 60 Hz tick. `advance` = Space/click rising edge. Returns false when the talk ended. */
   tick(advance) {
     if (!this.active) return false;
     this.age++;
     if (advance) {
-      if (!this.done) { this._complete(); return true; }       // first press: reveal the full line
-      if (this.idx + 1 >= this.lines.length) { this.active = false; this.hooks.onRest?.(); return false; }
+      if (!this.done) { this._complete(true); return true; }   // first press: reveal the full line
+      if (this.idx + 1 >= this.lines.length) { this.active = false; this.hooks.onRest?.(true); return false; }
       this._line(this.idx + 1);
       return true;
     }
@@ -61,8 +61,8 @@ export class Dialogue {
     else if (k === 'R') this.hooks.onRest?.();
     return true;
   }
-  _complete() {
+  _complete(skip = false) {
     this.chars = this.line.text.length; this.done = true; this.wait = 0;
-    this.hooks.onRest?.();
+    this.hooks.onRest?.(skip);
   }
 }

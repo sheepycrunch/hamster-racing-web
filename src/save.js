@@ -22,7 +22,7 @@ export function loadSave(store) {
     kidnapSeen: data.kidnapSeen === true || data.kidnapSeen === 1,
     lang: data.lang === 1 ? 1 : 0,
     seeds: uint(data.seeds, 0xffffffff), best: uint(data.best, 0xffffffff),
-    skills: data.skills & 255, owned: data.owned & 7, equip: data.equip & data.owned & 7,
+    skills: data.skills & 0xfd, owned: data.owned & 7, equip: data.equip & data.owned & 7,
   };
   if ((save.equip & 3) === 3) save.equip &= ~2;
   for (const [key, max] of [['coat', 16], ['costume', 18]]) {

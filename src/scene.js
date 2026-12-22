@@ -1,9 +1,9 @@
 // 3D scene assembly: hamster 8-segment rig (raster.asm skinning + r_poses), stage arena,
 // shop counter with the rigged clerk, Lord Cheekpuff, FX decals. Pure drawing, no DOM.
-import { actorFX } from './engine_data.js?v=04a51bc0';
-import { parseMesh, parseTexture } from './hpk.js?v=04a51bc0';
-import { m4, W, H } from './renderer.js?v=04a51bc0';
-import { POSE, TRICK, LESSON, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=04a51bc0';
+import { actorFX } from './engine_data.js?v=5c33cd05';
+import { parseMesh, parseTexture } from './hpk.js?v=5c33cd05';
+import { m4, W, H } from './renderer.js?v=5c33cd05';
+import { POSE, TRICK, LESSON, ENEMIES, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=5c33cd05';
 
 export const MESH = { HAMSTER: 0, SAUCER: 1, CAGE: 2, HAND: 3, BLANKET: 4, SEED: 5, FLOWER: 6, RIBBON: 7, HEADBAND: 8,
   DRIFT: 9, TUT_LAB: 10, SHOPKEEPER: 18, BOSS_CHAIR: 19, BOSS_HAMSTER: 20, BOSS_ORB: 21, ENEMY_PROP_0: 22,
@@ -41,7 +41,6 @@ const ACTION = {
     front: [.028,.033,-.17], back: [.043,.057,-.215] },
   [POSE.DRIFT]: { size: [1.04,.90,1.04,.377], pitch: .30, torso: .012, face: [-.019,0],
     front: [.043,-.012,.118], back: [.064,.018,-.095] },
-  [POSE.ROLL]: BALL,
   [POSE.CHARGE]: { size: [1.13,.68,.93,0], head: .115, roll: -.065, face: [-.016,-.045],
     front: [-.020,.008,-.039], back: [-.015,.010,.061] },
 };
@@ -263,7 +262,7 @@ export function slumpMesh(mesh, tick) {
 
 // raster.asm:5811-5945. During the shop idle the forepaws follow the
 // skull. The game-over animation supplies independent hanging wrists.
-function seatedMesh(mesh, head, wrist, nod = 0) {
+function seatedMesh(mesh, head, wrist, nod = 0, grip = null) {
   const seatY = wrist ? .016 : .099, seatZ = wrist ? .351 : .271;
   const footX = wrist ? .001 : .038, footZ = wrist ? .440 : .32125;
   const pos = new Float32Array(mesh.pos.length), nrm = new Float32Array(mesh.nrm.length);
@@ -296,6 +295,11 @@ function seatedMesh(mesh, head, wrist, nod = 0) {
           px = sign*(.75*sign*a+.94*b-.11*c-w*.05015);
           py = .28*b+.48*c+w*(-.0782+.037*nod);
           pz = -1.30*b+.125*c+w*.416;
+          if (grip && !normal) {
+            px += sign*grip[0];
+            py += grip[1];
+            pz += grip[2];
+          }
         }
         x = m[0]*px + m[1]*py + m[2]*pz + w*m[3];
         y1 = m[4]*px + m[5]*py + m[6]*pz + w*m[7];
@@ -577,7 +581,9 @@ function drawSweat(r, pack, pose, tick, focus) {
   }
   const half = (profile[base] >> 1)+profile[base+2];
   clearance(pack.meshes[MESH.HAMSTER],body,half);
-  clearance(pack.meshes[ENEMIES[v.ai].prop],rig,v.ai === 13 || v.ai === 14 ? W : half);
+  if (pose.player) {
+    if (pose.costume) clearance(pack.meshes[31+pose.costume],body,half);
+  } else clearance(pack.meshes[ENEMIES[v.ai].prop],rig,v.ai === 13 || v.ai === 14 ? W : half);
   for (let t=0; t<4; t++) {
     const k = base+t*8, w = profile[k], h = profile[k+1];
     for (let c=-1; c<=1; c++) {
@@ -598,7 +604,10 @@ function drawSweat(r, pack, pose, tick, focus) {
       }
     }
   }
-  if (focus) return { x: Math.trunc(p.x), y: crown, radius: 36 };
+  if (focus && pose.player) {
+    const center = projectFx(r, pose.center, 0);
+    if (center) return { x: Math.trunc(center.x), y: Math.trunc(center.y), radius: 64 };
+  } else if (focus) return { x: Math.trunc(p.x), y: crown, radius: 36 };
 }
 
 // The native and Wasm builds share fx_tutorial_spot. Keep the standalone
@@ -744,6 +753,45 @@ function drawPickups(r, pack, sim) {
   }
 }
 
+// The dish is tilted, but the collision circle lives in world XZ. Clip
+// crossing edges at the lip so an off-dish vertex never drops to the floor.
+function drawShockwave(r, wave, tilt) {
+  const fade = Math.min(1, wave.t * 18.75);
+  function point(x, z) {
+    const y = trackSurface(x, z, tilt);
+    return [x, y ? y + .073 : 0, z];
+  }
+  function strip(quad, color, alpha) {
+    const clipped = [];
+    let prev = quad[3];
+    for (const p of quad) {
+      if (!!p[1] !== !!prev[1]) {
+        let inside = p[1] ? p : prev, outside = p[1] ? prev : p;
+        for (let i = 0; i < 12; i++) {
+          const mid = point((inside[0] + outside[0]) / 2, (inside[2] + outside[2]) / 2);
+          if (mid[1]) inside = mid; else outside = mid;
+        }
+        clipped.push(inside);
+      }
+      if (p[1]) clipped.push(p);
+      prev = p;
+    }
+    if (clipped.length >= 3) r.drawPoly(clipped, color, alpha * fade);
+  }
+  let last;
+  for (let i = 0; i <= 64; i++) {
+    const a = i * TAU / 64, c = Math.cos(a), s = Math.sin(a);
+    const at = d => point(wave.x + c * d, wave.z + s * d);
+    const band = [at(wave.r), at(Math.max(0, wave.r - .224 * Math.max(.5, fade))),
+      at(Math.max(0, wave.r - .25)), at(Math.max(0, wave.r - .35))];
+    if (last) {
+      strip([last[1], last[0], band[0], band[1]], [255, 244, 209], .75);
+      strip([last[3], last[2], band[2], band[3]], [141, 228, 255], .45);
+    }
+    last = band;
+  }
+}
+
 /** Keep the pass order from raster_render_frame (1354-1584). */
 export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
   const tilt = sim.tilt;
@@ -752,17 +800,11 @@ export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
     if ((px-x)**2 + (pz-z)**2 < 4) hidePlayer = true;
   }
   castDishShadows(r,sim,hidePlayer);
-  // shockwave ring hugging the bowl
-  if (sim.shock) {
-    const S = sim.shock, k = S.t / 0.36;
-    const yOf = (x, z) => trackSurface(x, z, tilt) + 0.03;
-    r.ring(S.x, S.y, S.z, Math.max(0, S.r - 0.22), S.r, [255, 244, 209], 0.75 * k, 28, yOf);
-    r.ring(S.x, S.y, S.z, Math.max(0, S.r - 0.42), S.r - 0.22, [141, 228, 255], 0.45 * k, 28, yOf);
-  }
+  if (sim.shock) drawShockwave(r, sim.shock, tilt);
   if (!sim.boss) drawPickups(r,pack,sim);
   const tired = [];
   let spot;
-  for (const v of sim.rivals) {
+  for (const v of sim.rimFocus ? [] : sim.rivals) {
     if (!v.state || (v.state === 3 && sim.mode !== 'tutorial' && (sim.tick & (v.t > .45 ? 4 : 2)))) continue;
     for (const [i, car] of rivalCars(v).entries()) {
       const pose = drawRival(r,pack,car,tilt,i > 0,sim.tutFocus);
@@ -774,9 +816,10 @@ export function drawDishActors(r, pack, sim, equip, hidePlayer = false) {
       }
     }
   }
-  if (!sim.boss) drawBallistics(r,pack,sim);
-  if (!sim.tutFocus) for (const [i,d] of sim.dust.entries()) drawDust(r,d,tilt,i);
-  if (!hidePlayer) drawPlayer(r,pack,sim,equip);
+  if (!sim.boss && !sim.rimFocus) drawBallistics(r,pack,sim);
+  if (!sim.tutFocus && !sim.rimFocus) for (const [i,d] of sim.dust.entries()) drawDust(r,d,tilt,i);
+  if (!hidePlayer) spot = drawPlayer(r,pack,sim,equip) ?? spot;
+  if (sim.rimFocus) return spot;
   if (!sim.boss) {
     drawMuzzles(r,sim);
     for (const pose of tired) spot = drawSweat(r,pack,pose,sim.tick,sim.tutFocus);
@@ -907,6 +950,11 @@ function drawPlayer(r, pack, sim, equip) {
     const c = r.fb[i], green = (c >> 8 & 255)*19661 >> 16, blue = (c >> 16 & 255)*19661 >> 16;
     r.fb[i] = (c & 0xff000000) | (blue << 16) | (green << 8) | 255;
   }
+  if (sim.rimGrace) {
+    const center = [pos[0],pos[1]+.39,pos[2]];
+    return drawSweat(r,pack,{ v: { scale: 1 }, player: true, model, body: rig, center, costume: equip?.costume },
+      sim.tick,sim.rimFocus);
+  }
 }
 
 // ---------------- title ----------------
@@ -937,6 +985,12 @@ export function drawHand(r, pack, P, open = 0, yaw = 0) {
 }
 
 // ---------------- shop ----------------
+const SHOP_SCALE = 1.44;
+const SHOP_PROP_MODEL = m4.scale(SHOP_SCALE);
+export function shopScale(menu, scene) {
+  const dialogue = menu === 'talk' && scene !== 'boss_clear' && scene !== 'kidnap_intro';
+  return menu === 'root' || menu === 'customize' || dialogue ? SHOP_SCALE : 1;
+}
 // The mesh-local bore is also the emitter. Times are 60 Hz ticks, as in r_shop_reveal.
 const BORE = [-.145,.300,0];
 const RECOIL = [0.14,0.81,1,0.69,0.36,0.08,-0.12,-0.16,-0.1,0,0.04,0.02,0];
@@ -999,7 +1053,7 @@ function coatProps(r, pack, t, props, shade) {
   const level = Math.min(16, Math.ceil((86-t)*16/45));
   if (level <= 0) return;
   // Center (0,.50,-.58) with a common upward/forward bias (0,.40,-.35).
-  const smoke = { normalCenter: [0,.10,-.23], ambient: .82, diffuse: .18, ditherLevel: level };
+  const smoke = { normalCenter: [0,.10*SHOP_SCALE,-.23*SHOP_SCALE], ambient: .82, diffuse: .18, ditherLevel: level };
   for (const [x,y,z,radius,birth,flight,phase0,spin] of PUFFS) {
     if (t < birth) continue;
     const f = smooth((t-birth+1)/flight);
@@ -1101,19 +1155,21 @@ function boothProps(r, pack, t, props, shade) {
 function shopReveal(r, pack, shop) {
   const props = [], tex = pack.textures[TEX.SHOP_REVEAL_FX];
   if (!tex) return;
-  const shade = (x,y,z,radius,opacity) => contactCast(r,[x,y,z],radius,opacity);
+  const shade = (x,y,z,radius,opacity) =>
+    contactCast(r,[x*SHOP_SCALE,y*SHOP_SCALE,z*SHOP_SCALE],radius*SHOP_SCALE,opacity);
   if (shop.revealType === 1) coatProps(r,pack,shop.revealTimer,props,shade);
   else {
     boothProps(r,pack,shop.revealTimer,props,shade);
     tossCostume(pack,shop.revealTimer,props,shop.revealPrevId);
   }
-  for (const [mesh,model,options] of props) r.drawMesh(mesh, { model, tex, ...options });
+  for (const [mesh,model,options] of props)
+    r.drawMesh(mesh, { model: m4.mul(SHOP_PROP_MODEL, model), tex, ...options });
 }
 
 // raster.asm:3429-3509. The first 448 triangles (vertices 0..909)
 // belong to the counter and till. Only the skinned figure moves back.
 const CLERK_FIRST = 910, COUNTER_TRIS = 448, CLERK_BACK = 1.60;
-export function drawShop(r, pack, t, talking, equip, squash, react, shop) {
+export function drawShop(r, pack, t, talking, equip, squash, react, shop, scale = shopScale(shop?.menu)) {
   const mesh = pack.meshes[MESH.SHOPKEEPER];
   const base = m4.ident();
   // Each renderer owns its pose and scratch buffers. Vertex byte 28 stays material.
@@ -2402,22 +2458,34 @@ export function drawShop(r, pack, t, talking, equip, squash, react, shop) {
     }
   }
   r.drawMesh(pack.meshes[MESH.BLANKET], { tex: pack.textures[TEX.BLANKET], model: base });
-  contactCast(r,[0,0,0],.50,.72);
+  contactCast(r,[0,0,0],.50*scale,.72);
   if (shop?.revealType) shopReveal(r, pack, shop);
   // r_seated and .idle (raster.asm:187-192, 4552-4605). Model-space
   // skinning keeps the pads fixed during breathing and the reveal bounce.
   const age = (tick - (shop?.musicStart ?? 0)) / 60;
-  const nod = (1 + Math.sin((tick & 0xffff)*.19))**2 / 16;
+  const idle = shop?.menu === 'root' ? shop.title : null;
+  const meal = idle?.eat && idle.eatTotal ? Math.min(1, idle.eat / idle.eatTotal) : 0;
+  const regrip = idle?.regrip || 0;
+  const grip = meal ? [-.020+.058*meal+.012*regrip, .120-.065*meal-.018*regrip,
+    .089+.085*meal+.009*regrip].map(x => x*Math.min(1, idle.eat/12)) : null;
+  const nod = meal ? idle.chew : (1 + Math.sin((tick & 0xffff)*.19))**2 / 16;
   const [pitch,yaw,roll] = shop?.look ?? [react ? -.25 : .05*Math.sin(6*t), .30*Math.sin(.7*t), 0];
   const head = m4.mul(m4.trs(0, .49-.009*nod, .09, yaw-.45378561,
-    pitch-.01745329+.03490659*nod, roll-.08726646), m4.trans(0,-.30,-.19));
+    pitch-.01745329+(meal ? .06981317 : .03490659)*nod, roll-.08726646), m4.trans(0,-.30,-.19));
   const breath = squash ?? (1 + .028*Math.sin(3.65*age));
-  const model = m4.mul(m4.rotY(3.63028484), m4.scale(1.05, .88*clamp(breath,.48,1.55), .99));
+  const model = m4.mul(m4.rotY(3.63028484), m4.scale(1.05*scale, .88*clamp(breath,.48,1.55)*scale, .99*scale));
   const coat = equip?.coat ? 39+equip.coat : TEX.PLAYER;
-  r.drawMesh(seatedMesh(pack.meshes[MESH.HAMSTER], head, null, nod), { tex: pack.textures[coat], model });
+  r.drawMesh(seatedMesh(pack.meshes[MESH.HAMSTER], head, null, nod, grip), { tex: pack.textures[coat], model });
   if (equip?.costume) {
     const outfit = pack.meshes[31+equip.costume];
-    r.drawMesh(seatedMesh(outfit, head, null, nod), { tex: pack.textures[outfit.tex], model });
+    r.drawMesh(seatedMesh(outfit, head, null, nod, grip), { tex: pack.textures[outfit.tex], model });
+  }
+  if (meal) {
+    // Same mouth socket and tip pivot as r_title_seed in the shop.
+    const kernel = m4.mul(m4.trs(0,.213,.495,(meal-.5)*.62+regrip*.38,-.73,-.06,meal),
+      m4.trans(-.012,-.34,0));
+    r.drawMesh(pack.meshes[MESH.SEED], { model: m4.mul(model, m4.mul(head, kernel)),
+      tex: pack.textures[TEX.SEED], ambient: .87, diffuse: .13 });
   }
 }
 

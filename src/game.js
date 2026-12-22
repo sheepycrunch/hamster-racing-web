@@ -1,15 +1,15 @@
 // Inspectable JS state machine for component tests. main.js, preview.mjs
 // and the comparison tools use the shared ASM implementation in runtime.js.
-import { W, H, m4, lerp } from './renderer.js?v=04a51bc0';
-import { abi as A, prepareCore } from './core.js?v=04a51bc0';
-import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU } from './sim.js?v=04a51bc0';
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=04a51bc0';
-import { Dialogue, SHOT } from './dialogue.js?v=04a51bc0';
-import { STORY } from './story_data.js?v=04a51bc0';
-import { SFX } from './audio.js?v=04a51bc0';
-import { buildLogoMask, LOGO_INK } from './font.js?v=04a51bc0';
-import { STAGES, TUTORIAL_STAGE, WARDROBE, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
-  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=04a51bc0';
+import { W, H, m4, lerp } from './renderer.js?v=5c33cd05';
+import { abi as A, prepareCore } from './core.js?v=5c33cd05';
+import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU } from './sim.js?v=5c33cd05';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=5c33cd05';
+import { Dialogue, SHOT } from './dialogue.js?v=5c33cd05';
+import { STORY } from './story_data.js?v=5c33cd05';
+import { SFX } from './audio.js?v=5c33cd05';
+import { buildLogoMask, LOGO_INK } from './font.js?v=5c33cd05';
+import { STAGES, TUTORIAL_STAGE, WARDROBE, shopScale, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
+  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=5c33cd05';
 
 const makePreview = await prepareCore();
 const C = { INK: [0x10, 0x0f, 0x1b], CREAM: [0xff, 0xf4, 0xd1], MINT: [0x67, 0xff, 0xac], GOLD: [0xff, 0xdb, 0x56],
@@ -28,7 +28,6 @@ const SLAM_AT = 372, SHINE_AT = 411, HOLD_AT = 444, PAN_AT = 504, TITLE_AT = 576
 const SHOP_ROOT = ['TALK', 'CUSTOMIZE', 'UPGRADE', 'EXIT'];
 const UPGRADES = [
   { bit: SKILL.DASH, name: 'HYPER DASH', short: 'DASH', price: 25, cmd: 'CMD: D + D (DOUBLE TAP)', effect: '5X SPEED BURST + SMASH RIVALS' },
-  { bit: SKILL.ROLL, name: 'FORWARD ROLL', price: 30, cmd: 'CMD: LAND + D (0.15S)', effect: 'CURLED LANDING ROLL + SMASH (+160)' },
   { bit: SKILL.BACKFLIP, name: 'BACK FLIP', price: 35, cmd: 'CMD: A + SPACE', effect: 'REVERSE FLIP DODGE (+220)' },
   { bit: SKILL.BARREL_ROLL, name: 'BARREL ROLL', price: 40, cmd: 'CMD: W/S TAP + SPACE', effect: 'LATERAL LANE ROLL JUMP (+200)' },
   { bit: SKILL.FRONTFLIP, req: SKILL.DASH, name: 'FRONT FLIP', price: 45, cmd: 'CMD: DASH + SPACE', effect: 'CHAIN: DASH -> FRONT FLIP (+250)' },
@@ -88,11 +87,11 @@ export class Game {
     this.dialogue = new Dialogue({
       onTalk: (s, p) => this.audio?.talk(s, p),
       onSqueak: () => {
-        this.stopDialogue();
+        this.stopDialogue(false);
         const pip = this.dialogue.scene === 'shop_talk' && this.dialogue.idx === 5;
         this.reply = this.emitSfx(SFX.SQUEAK, 1510 / 4096, pip ? 73562 / 65536 : 1);
       },
-      onRest: () => this.stopDialogue(),
+      onRest: (skip = false) => this.stopDialogue(skip),
     }, STORY); // English reference renderer. The browser uses the bilingual Wasm HUD.
     this.logoMask = buildLogoMask();
     this.enter(STATE.LEGEND);
@@ -123,7 +122,8 @@ export class Game {
       case STATE.BOSS: {
         this.title = null;
         this.mode = state === STATE.BOSS ? 'boss' : opts.mode || 'stage';
-        this.sim = new Sim(this.mode, { stage: this.save.stage, seed: (Math.random() * 1e9) | 0, skills: this.save.skills });
+        this.sim = new Sim(this.mode, { stage: this.save.stage, seed: (Math.random() * 1e9) | 0, skills: this.save.skills,
+          rimSweatSeen: this.rimSweatSeen });
         this.stage = this.mode === 'tutorial' ? TUTORIAL_STAGE : STAGES[this.save.stage];
         this.slowAcc = 0;
         if (state === STATE.BOSS) this.cue('sting');
@@ -177,7 +177,7 @@ export class Game {
     const s = this.sim;
     this.rank = s.boss?.result === 'win' ? 'S' : rankFor(s.score, s.hits);
     Object.assign(s.p, { panic: 0, vr: 0, vy: 0, h: 0, pose: POSE.RUN, running: true, spinYaw: 0 });
-    Object.assign(s, { attack: ATK.NONE, coast: 0, dashSpeed: 0, chargeT: 0, rollTimer: 0, driftDir: 0,
+    Object.assign(s, { attack: ATK.NONE, coast: 0, dashSpeed: 0, chargeT: 0, driftDir: 0,
       driftHot: false, trickTimer: 0, flash: 0, shake: 0, slowmo: 1, slowT: 0, cine: null, shock: null });
     s.ghosts.length = s.enemyProjs.length = s.cases.length = s.muzzles.length = 0;
     s.rivals.forEach(v => { v.state = 0; v.next = Infinity; });
@@ -193,8 +193,9 @@ export class Game {
 
   emitSfx(slot, gain = 1, rate = 1) { return this.audio?.play(slot, { gain, rate, minGap: 0 }); }
 
-  stopDialogue() {
-    this.audio?.stopTalk();
+  stopDialogue(stopReply = true) {
+    this.audio?.stopTalk(stopReply);
+    if (!stopReply) return;
     this.reply?.stop?.();
     this.reply = null;
   }
@@ -222,10 +223,16 @@ export class Game {
       const s = this.shop;
       s.demoTick = (s.demoTick + 1) % A.DEMO_TICKS;
       if (s.guard) --s.guard;
-      if (!s.guard && (inp.edge.has('SPACE') || inp.edge.has('ESC'))) {
+      if ((!s.guard && inp.edge.has('SPACE')) ||
+          (s.guard <= A.DEMO_GUARD_TICKS - A.DEMO_ESC_TICKS && inp.edge.has('ESC'))) {
         s.menu = 'upgrade';
         this.cue('step');
       }
+      this.music();
+      return;
+    }
+    if (this.sim?.rimFocus && !inp.edge.has('ESC') && !inp.edge.has('R')) {
+      this.sim.step(inp);
       this.music();
       return;
     }
@@ -439,6 +446,7 @@ export class Game {
       if (live) this.motionFrom = s.playerPos();
       s.step(inp);
     } else s.bufferInput(inp);
+    if (s.rimSweatSeen) this.rimSweatSeen = true;
     if (s.cine && s.cine !== cut) {
       if (boss) s.cine = null;
       else s.cine.param = s.omega / OMEGA_MAX;
@@ -792,6 +800,10 @@ export class Game {
 
   stageCamera() {
     const s = this.sim, p = s.p, P = s.playerPos();
+    if (s.rimFocus) {
+      this.applyCam([P[0]-2.12, P[1]+1.32, P[2]+1.42], [P[0], P[1]+.39, P[2]], .98, 1);
+      return;
+    }
     let eye, tgt, fov, shake = 0, bank = 0;
     if (this.state === STATE.INTRO) {
       // Native opening_view uses absolute shot time, even on a skipped frame.
@@ -841,13 +853,13 @@ export class Game {
       const shot = cut && CUTS[cut.id];
       if (shot && cut.t > 0 && cut.dur > 0) {
         const rem = clamp(cut.t / cut.dur, 0, 1), u = 1 - rem;
-        const weight = smooth(cut.id === 'whip' ? 1.25 * rem : Math.min(3 * rem, 6.5 * u));
+        const weight = (cut.id === 'charge' ? .2 : 1) * smooth(cut.id === 'whip' ? 1.25 * rem : Math.min(3 * rem, 6.5 * u));
         const [from, sweep, aim] = shot;
         const speed = clamp(cut.param ?? s.omega / OMEGA_MAX, 0, 1);
         if (cut.id === 'axel' && u < .25) {
-          eye = [P[0], P[1] + .94, P[2] - 2.44];
-          tgt = [P[0], P[1] + .18, P[2]];
-          fov = .85; bank = .076;
+          eye = eye.map((v,i) => lerp(v, P[i] + [0,.94,-2.44][i], .2));
+          tgt = tgt.map((v,i) => lerp(v, P[i] + [0,.18,0][i], .2));
+          fov = lerp(fov, .85, .2); bank = .076 * .2;
         }
         eye = eye.map((v,i) => {
           const at = P[i] + from[i] + u * sweep[i];
@@ -887,10 +899,10 @@ export class Game {
       else this.drawIntroDrop();
     } else spot = drawDishActors(r, this.pack, s, this.save, !!s.fail);
     if (s.fail) this.drawRagdoll();
-    for (const q of s.particles) r.billboard([q.x, q.y, q.z], 0.05, q.c);
+    if (!s.rimFocus) for (const q of s.particles) r.billboard([q.x, q.y, q.z], 0.05, q.c);
     r.fog = null;
     r.postGain();
-    if (this.state === STATE.PLAY && this.mode === 'stage') this.speedLines();
+    if (!s.rimFocus && this.state === STATE.PLAY && this.mode === 'stage') this.speedLines();
     if (s.flash > 0) impactFlash(r, this.ticks, s.flash);
     if (spot) tutorialSpot(r, spot);
     this.hudStage();
@@ -972,6 +984,7 @@ export class Game {
 
   hudStage() {
     const r = this.r, s = this.sim;
+    if (s.rimFocus) return banner(r, 'TOO FAST! SLOW DOWN [A]', 204, C.GOLD, 2);
     if (this.mode === 'tutorial') { this.hudTutorial(); return; }
     if (this.state === STATE.INTRO) {
       r.text(this.stage.name, 11, 10, C.GOLD, 2);
@@ -1002,11 +1015,10 @@ export class Game {
     if (s.combo >= 2) hudCombo(r, s);
     if (s.slowmo > 0 && s.slowmo < .85) banner(r, 'SLOW-MO', 5, C.ICE);
     let failure = '';
-    if (s.fail) {
-      const spin = s.fail.kind === 'spinout';
-      failure = spin ? 'TOO FAST!! SPINOUT!!' : 'ON HIS WAY TO MARS!!';
-      banner(r, failure, 201, spin ? C.CORAL : C.GOLD, 2);
-    } else if (s.trickTimer > 0 && s.trick) banner(r, s.trickText, 201, C.GOLD, 2);
+    if (s.fail?.kind === 'spinout') {
+      failure = 'TOO FAST!! SPINOUT!!';
+      banner(r, failure, 201, C.CORAL, 2);
+    } else if (!s.fail && s.trickTimer > 0 && s.trick) banner(r, s.trickText, 201, C.GOLD, 2);
     if (s.caption && s.caption.text !== failure) {
       const row = !s.fail ? 219 : s.caption.text.startsWith('KO!!') ? 183 : 155;
       banner(r, s.caption.text, row, C.CREAM);
@@ -1055,16 +1067,21 @@ export class Game {
     r.clear(16, 15, 27);
     r.fog = { near: 14, rate: 0.018, max: 0.55, color: [26, 33, 32] };
     const k = B.phase === 0 ? smooth((B.timer - 132) / 36) : 1;
-    this.applyCam([0, lerp(2.21, BOSS_VIEW.eye[1], k), lerp(-4.28, BOSS_VIEW.eye[2], k)],
+    if (s.rimFocus) this.stageCamera();
+    else this.applyCam([0, lerp(2.21, BOSS_VIEW.eye[1], k), lerp(-4.28, BOSS_VIEW.eye[2], k)],
       [0, lerp(3.03, BOSS_VIEW.tgt[1], k), 0], lerp(.824, BOSS_VIEW.fov, k), 1, s.shake);
     drawStage(r, this.pack, this.stage, s);
-    drawDishActors(r, this.pack, s, this.save, !!s.fail);
+    const spot = drawDishActors(r, this.pack, s, this.save, !!s.fail);
     if (s.fail) this.drawRagdoll();
     drawOrbs(r, this.pack, s);
     drawBoss(r, this.pack, B, this.ticks);
     for (const q of s.particles) r.billboard([q.x, q.y, q.z], 0.05, q.c);
     r.fog = null;
     r.postGain();
+    if (s.rimFocus) {
+      if (spot) tutorialSpot(r, spot);
+      return banner(r, 'TOO FAST! SLOW DOWN [A]', 204, C.GOLD, 2);
+    }
     if (B.phase && !B.result) this.speedLines();
     if (s.flash > 0) impactFlash(r, this.ticks, s.flash);
     this.hudBoss();
@@ -1142,6 +1159,7 @@ export class Game {
       return;
     }
     r.setLight('shop');
+    const scale = shopScale(S.menu, this.dialogue.scene);
     const shot = S.menu === 'talk' ? this.dialogue.shot : S.menu === 'root' ? SHOT.WIDE_COUNTER : SHOT.CUSTOMIZE_ORBIT;
     let eye, tgt, fov;
     if (S.menu === 'upgrade') {
@@ -1153,16 +1171,20 @@ export class Game {
       const booth = S.revealType === 2;
       const remaining = booth ? (90-S.revealTimer)/10 : (93-S.revealTimer)/7;
       const pull = S.revealType ? smooth(Math.min(S.revealTimer/10,remaining)) : 0;
-      const distance = 1.86 + (booth ? .82 : .17)*pull;
-      eye = [distance*Math.sin(S.angle), .86+(booth ? .21 : .07)*pull, -distance*Math.cos(S.angle)];
-      tgt = [0,.20+(booth ? .51 : .15)*pull,0];
-      fov = 1.10;
+      const [radius, height, aim, lens] = SHOP_FITTING[ORBIT_LENS[this.save.costume] ?? 0];
+      const distance = radius*(1-pull) + (booth ? 2.68 : 2.03)*scale*pull;
+      const y = height*(1-pull) + (booth ? 1.07 : .93)*scale*pull;
+      eye = [distance*Math.sin(S.angle), y, -distance*Math.cos(S.angle)];
+      tgt = [0, aim*(1-pull) + (booth ? .71 : .35)*scale*pull, 0];
+      fov = lens*(1-pull) + 1.10*pull;
     } else {
       const motion = this.dialogue.active ? this.dialogue.line.motion : 2;
       const reply = shot === SHOT.CLERK_CLOSE && (motion === 1 || motion === 4);
-      const lens = SHOP_SHOTS[reply ? 3 : shot];
+      const lens = scale !== 1 && shot === SHOT.HAMSTER_REACT
+        ? SHOP_REACT[REACT_LENS[this.save.costume] ?? 0] : SHOP_SHOTS[reply ? 3 : shot];
       // Clerk, counter and camera share blanket coordinates.
       [eye, tgt] = lens;
+      if (scale !== 1 && shot === SHOT.WIDE_COUNTER) tgt = [-.50, 2.85, 1.30];
       const push = shot === SHOT.WIDE_COUNTER ? this.t * .5 : this.dialogue.age / HZ;
       fov = lens[2] - .047 * smooth(push);
     }
@@ -1178,7 +1200,7 @@ export class Game {
     const talking = slot >= 0;
     const pop = [.84,.82,.85,.94,1.06,1.14,1.16,1.12,1.06,1,.96,.95,.97,1,1.02,1.01];
     const squash = (S.revealType ? pop[S.revealTimer - (S.tab ? 67 : 55)] : undefined) ?? (1 + .028 * Math.sin(this.t * 3.65));
-    drawShop(r, this.pack, t, talking, this.save, squash, S.menu === 'talk' && shot === SHOT.HAMSTER_REACT, S);
+    drawShop(r, this.pack, t, talking, this.save, squash, S.menu === 'talk' && shot === SHOT.HAMSTER_REACT, S, scale);
     r.postGain();
     // HUD
     if (S.menu === 'root') {
@@ -1219,7 +1241,7 @@ export class Game {
     const balance = 'SEEDS: ' + seeds;
     hudText(r, balance, 310 - r.textW(balance), 15, C.GOLD);
     UPGRADES.forEach((skill, i) => {
-      const y = 38 + i * 15, owned = skills & skill.bit, need = missingSkill(skill, skills);
+      const y = 38 + i * 17, owned = skills & skill.bit, need = missingSkill(skill, skills);
       if (i === cur) hudText(r, '>', 10, y, C.GOLD);
       if (skill.req) hudText(r, '+', 22, y, C.ICE);
       hudText(r, skill.name, skill.req ? 34 : 22, y, i === cur ? C.GOLD : [0xe8, 0xe6, 0xe5]);
@@ -1297,6 +1319,19 @@ const SHOP_SHOTS = [
   [[-1.80,6.16,-3.66], [1.22,6.96,6.40], .89],
   [[-.41,.55,-1.55], [.04,.235,0], .87],
   [[3.15,4.83,-3.08], [1.34,6.86,6.35], .92],
+];
+// Costume IDs 0..18, matching r_react_lens and r_orbit_lens in raster.asm.
+const REACT_LENS = [0,1,0,2,2,2,2,1,2,1,1,0,2,2,0,1,0,2,2];
+const ORBIT_LENS = [0,0,2,1,1,1,1,0,1,0,0,0,1,1,2,2,0,1,2];
+const SHOP_REACT = [
+  [[-.60,.70,-2.64], [0,.405,0], .578],
+  [[-.60,.70,-2.64], [0,.440,0], .645],
+  [[-.60,.70,-2.64], [0,.500,0], .720],
+];
+const SHOP_FITTING = [
+  [2.60,1.16,.040,.85],  // low profile
+  [3.40,1.32,.055,.73],  // tall hats
+  [3.60,.79,.025,.67],   // wings and tails
 ];
 
 const SHOP_ROOM = m4.mul(m4.trans(0, -8.38, 0), m4.scale(1.24, 2.28, 1.24));

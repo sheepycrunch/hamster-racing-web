@@ -10,7 +10,7 @@ export const AUDIO_RATE = 22050;
 const BLOCK = 512, Q16 = 65536, STRIDE = AUDIO_RATE / 5, SLICES = 14;
 const NPC = 9, CLERK = 10, REPLY = 11;
 const STATE = { PLAY: 1, OVER: 4, TITLE: 5, GRAB: 6, CLEAR: 7, LEGEND: 8, SHOP: 9, TUTORIAL: 10 };
-const SHOP_TALK = 2, REACT = 2;
+const SHOP_TALK = 2, REACT = 2, DIALOG_CUT = -2;
 const SHOP_RATES = [49097, 52016, 55109, 58386, 61858, 65536, 69433, 73562, 77936, 82570, 87480, 92682];
 
 // In GS_AUDIO_EVENTS bit order. Each row is [HSFX slot, priority, Q12 gain, Q16 rate].
@@ -118,7 +118,10 @@ export class PcmMixer {
 
   trigger(bit, gs) {
     let [slot, priority, gain, rate] = EVENTS[31 - Math.clz32(bit)];
-    // The search uses the table priority even for a squeak promoted to a reply below.
+    if (bit === SQUEAK && gs.state === STATE.SHOP && gs.menu === SHOP_TALK) {
+      priority = REPLY;
+      rate = gs.line === 5 ? 73562 : Q16;
+    }
     let v = null, lowest = priority;
     for (let i = 2; i < this.voices.length; i++) {
       const candidate = this.voices[i];
@@ -140,10 +143,8 @@ export class PcmMixer {
       if (!rate || (gs.syllable >>> 0) >= SLICES) return;
       const first = gs.syllable * STRIDE;
       this.bind(v, slot, rate, gain, CLERK, first, first + STRIDE);
-    } else if (slot === SFX.SQUEAK && gs.state === STATE.SHOP && gs.menu === SHOP_TALK) {
-      this.bind(v, slot, gs.line === 5 ? 73562 : Q16, gain, REPLY);
     } else {
-      if (rate !== Q16) {
+      if (rate !== Q16 && priority !== REPLY) {
         this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
         rate += this.seed >>> 19;
       }
@@ -157,19 +158,21 @@ export class PcmMixer {
     let bits = gs.events & MASK;
     if (gs.state === STATE.CLEAR) bits &= ~STEP;
     if (bits & TITLE) bits &= ~LEGEND;
-    let fade;
+    let fade, keepReply = false;
     if (gs.state === STATE.SHOP && gs.menu === SHOP_TALK) {
-      const reply = gs.shot === REACT;
-      bits &= ~(reply ? TALK : SQUEAK);
-      const rest = gs.done || (reply ? gs.chars < 4 : (gs.syllable >>> 0) >= SLICES);
-      if (rest) bits &= ~(SQUEAK | TALK);
-      fade = rest || (bits & (reply ? SQUEAK : TALK));
+      // Q is a latched one-shot, even if the typewriter has already reached DONE.
+      keepReply = !gs.skip && gs.syllable !== DIALOG_CUT;
+      const rest = !keepReply || gs.done || gs.shot === REACT || (gs.syllable >>> 0) >= SLICES;
+      if (rest) bits &= ~TALK;
+      fade = rest || (bits & (SQUEAK | TALK));
     } else {
       bits &= ~TALK;
       fade = gs.state === STATE.SHOP || gs.state === STATE.TITLE || (bits & (TITLE | LEGEND));
     }
     if (fade) {
-      for (const v of this.voices) if (v.priority >= NPC) v.nextGain = 0;
+      for (const v of this.voices) {
+        if (v.priority >= NPC && !(keepReply && v.priority === REPLY)) v.nextGain = 0;
+      }
     }
     for (; bits; bits &= bits - 1) this.trigger(bits & -bits, gs);
   }
@@ -244,7 +247,10 @@ function readState(view, o) {
     events, state: u(o.GS_STATE), rpm: view.getFloat32(o.GS_AUDIO_RPM_NORM, true),
     slow: view.getFloat32(o.GS_SLOWMO_SCALE, true), panic: view.getFloat32(o.GS_PLR_PANIC, true),
     menu: u(o.GS_SHOP_MENU), shot: u(o.GS_SHOP_CAM_SHOT), line: u(o.GS_SHOP_DIALOG_IDX),
-    done: u(o.GS_DIALOG_DONE), chars: u(o.GS_DIALOG_CHARS), syllable: u(o.GS_DIALOG_SYLLABLE),
+    // Older packaged engines expose the edge alone. New ones retain DIALOG_CUT
+    // across catch-up ticks even after the input edge has been released.
+    done: u(o.GS_DIALOG_DONE), skip: u(o.GS_INPUT_EDGE) & (o.KEY_SPACE | o.KEY_CLICK),
+    syllable: view.getInt32(o.GS_DIALOG_SYLLABLE, true),
     pitch: view.getInt32(o.GS_DIALOG_PITCH, true), laugh: u(o.GS_BOSS_LAUGH_T),
   };
 }
@@ -527,7 +533,6 @@ export class AudioEngine {
     if (slot === SFX.SQUEAK && gain === 1510 / 4096) {
       gs.menu = SHOP_TALK;
       gs.shot = REACT;
-      gs.chars = 4;
       gs.line = rate === 73562 / Q16 ? 5 : 0;
     }
     const index = EVENTS.findIndex(e => e[0] === slot);
@@ -547,10 +552,15 @@ export class AudioEngine {
     gs.events |= TALK;
   }
 
-  stopTalk() {
+  stopTalk(stopReply = true) {
     const gs = this.legacy;
-    if (gs.menu === SHOP_TALK) gs.events &= ~(TALK | SQUEAK);
-    gs.menu = 0;
+    if (gs.menu !== SHOP_TALK) return;
+    gs.syllable = -1;
+    gs.events &= ~TALK;
+    if (stopReply) {
+      gs.events &= ~SQUEAK;
+      gs.menu = 0;
+    }
   }
 
   clip(slot, first, end, { rate = 1, delay = 0 } = {}) {

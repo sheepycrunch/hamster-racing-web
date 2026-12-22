@@ -8,7 +8,7 @@ export const TILT = 0.28, SAUCER_R = 4.2, TAU = Math.PI * 2, HOME = Math.PI * 1.
 export const BOWL_CUP_COEFF = 0.060, CUP_SLOPE = 2 * BOWL_CUP_COEFF, CRUISE_RADIUS = 2.25;
 export const ROUND_TICKS = 1800, ROUND_SECONDS = ROUND_TICKS / 60;
 const BONK_SECONDS = 1, SURGE_CURVE = [0, 1.25, 2, 2.5, 4, 0, .5, 4.5, 3];
-const RIM_TICKS = 90, RIM_SAFE = 3.75, RIM_DRAG = 0.95;
+const RIM_TICKS = 180, RIM_FOCUS_TICKS = 90, RIM_SAFE = 3.75, RIM_DRAG = 0.95;
 const ENTRY_RADIUS = 4.65, ENTRY_TIME = 1, MIN_TRACK = 1.05, RIVAL_RIM = 3.85;
 // Match the single-precision accumulator and comparisons in the x64 engine.
 // A rounding difference of one frame can change a pickup, burst or near miss.
@@ -24,18 +24,19 @@ function orbit(a, step) {
   while (next < 0) next = add(next, TAU);
   return next >= f(TAU) ? sub(next, TAU) : next;
 }
-export const POSE = { RUN: 0, JUMP: 1, FRONT: 2, BACK: 3, AXEL: 4, SIDE: 5, DASH: 6, DRIFT: 7, ROLL: 8, TITLE: 9, CHARGE: 10 };
-export const ATK = { NONE: 0, DASH: 1, DRIFT: 2, ROLL: 3, CHARGE: 4 };
-// Bit order is shared with engine_abi.inc and the eight shop rows.
-export const SKILL = { DASH: 1, ROLL: 2, BACKFLIP: 4, BARREL_ROLL: 8, FRONTFLIP: 16, DRIFT: 32, SPIN_CHARGE: 64, AXEL: 128 };
-export const SKILL_MASK = 0xff;
-export const TRICK = { NONE: 0, JUMP: 1, FRONT: 2, BACK: 3, AXEL: 4, SIDE: 5, DASH: 6, DRIFT: 7, ROLL: 8, CHARGE: 9 };
-export const TRICK_PTS = [0, 50, 250, 220, 600, 200, 150, 180, 160, 120];
+export const POSE = { RUN: 0, JUMP: 1, FRONT: 2, BACK: 3, AXEL: 4, SIDE: 5, DASH: 6, DRIFT: 7, TITLE: 9, CHARGE: 10 };
+export const ATK = { NONE: 0, DASH: 1, DRIFT: 2, CHARGE: 4 };
+const extendedAttack = attack => attack === ATK.DASH || attack === ATK.CHARGE;
+const ATTACK_REACH = 1.5;
+// The retired bit stays unused so existing saves keep every other unlock.
+export const SKILL = { DASH: 1, BACKFLIP: 4, BARREL_ROLL: 8, FRONTFLIP: 16, DRIFT: 32, SPIN_CHARGE: 64, AXEL: 128 };
+export const SKILL_MASK = 0xfd;
+export const TRICK = { NONE: 0, JUMP: 1, FRONT: 2, BACK: 3, AXEL: 4, SIDE: 5, DASH: 6, DRIFT: 7, CHARGE: 9 };
+export const TRICK_PTS = [0, 50, 250, 220, 600, 200, 150, 180, 0, 120];
 export const TRICK_TEXT = ['', 'FLYING SQUIRREL +50', 'FRONT FLIP +250', 'BACK FLIP +220', 'TRIPLE AXEL!! +600',
-  'BARREL ROLL +200', 'HYPER DASH +150', 'HOT DRIFT +180', 'FORWARD ROLL +160', 'SPIN CHARGE!! +120'];
+  'BARREL ROLL +200', 'HYPER DASH +150', 'HOT DRIFT +180', '', 'SPIN CHARGE!! +120'];
 const JUMP_V = { [POSE.JUMP]: 7.4, [POSE.FRONT]: 8.6, [POSE.BACK]: 8.4, [POSE.AXEL]: 9.4, [POSE.SIDE]: 6.8 };
 const GRAV = 22, COMBO_TIME = 3.2;
-const LAND_SECS = 0.15, ROLL_SECS = 0.575, ROLY_SPIN = 21.85455759;
 const countdown = (t, dt) => { const left = sub(t, dt); return left > 0.00001 ? left : 0; };
 const DIR = { W: 0, D: 1, S: 2, A: 3 };
 
@@ -206,7 +207,7 @@ const GUNS = {
   15: { lift: .265, cap: [-.254,.287,1.284],  port: [-.391,.256,.446],  eject: [-2.42,4.30,-1.22], bore: [0,.118332,.992974] },
 };
 const PISTOL_GRIP = [-.285,.203,.126];
-const EXIT_TICKS = 3, FLASH_BURN = 4, TANK_BURN = 5, SMOKE_END = 16;
+const FLASH_BURN = 4, TANK_BURN = 5, SMOKE_END = 16;
 
 function gunPose(v, tilt, eject = false) {
   const gun = GUNS[v.ai], scale = v.scale > 0 ? v.scale : 1;
@@ -236,18 +237,24 @@ function gunPose(v, tilt, eject = false) {
   return pose;
 }
 
-function aimRound(q, tilt) {
-  // track_unproject extends the bowl beneath a barrel overhanging the lip.
-  q.h = sub(q.world[1], surfaceBelow(q.world, tilt, q, false));
-  q.r = f(q.r); q.a = f(q.a);
-  if (q.a < 0) q.a = add(q.a, TAU);
-  const da = shortArc(sub(q.aimA, q.a)), dr = sub(q.aimR, q.r);
-  const arc = mul(da, add(q.r, q.aimR) * 0.5);
-  const cannon = q.kind === 'cannon';
-  const flight = cannon ? f(1.25 / 1.10) : Math.max(f(.80 / 1.10), div(Math.sqrt(add(sq(arc), sq(dr))), 3.795));
-  q.av = div(da, flight); q.vr = div(dr, flight);
-  q.vy = cannon ? sub(mul(4.905, add(flight, 1 / 60)), div(sub(q.h, 0.20), flight)) : div(sub(0.22, q.h), flight);
-  q.ttl = add(flight, 0.35);
+function laneRound(v, muzzle, tilt) {
+  // The flash stays on the barrel. Project its azimuth onto the firing
+  // lane once, including side-mounted and overhanging weapons.
+  const cap = {}, cannon = ENEMIES[v.ai].cannon;
+  surfaceBelow(muzzle, tilt, cap, false);
+  let a = f(cap.a);
+  if (a < 0) a = add(a, TAU);
+  const reverse = v.ai === 13 || (v.flags & RFLAG.REVERSE); // rear-window SMG and tank
+  const r = f(v.r), av = div(reverse ? 3.795 : -3.795, r);
+  const world = worldPoint(a, r, tilt), h = Math.max(f(.12), sub(muzzle[1], world[1]));
+  const flight = f((cannon ? 1.25 : .80) / 1.10);
+  const vy = cannon ? sub(mul(4.905, add(flight, 1 / 60)), div(sub(h, .20), flight)) : div(sub(.22, h), flight);
+  const dy = mul(cannon ? sub(vy, .1635) : vy, 1 / 60);
+  const next = worldPoint(add(a, mul(av, 1 / 60)), r, tilt, dy);
+  const dir = next.map((x, k) => sub(x, world[k]));
+  world[1] = add(world[1], h);
+  return { type: v.ai, kind: cannon ? 'cannon' : 'bullet', a, r, av, vr: 0,
+    h, vy, ttl: add(flight, .35), world, dir, age: -1 };
 }
 
 // ragdoll.asm: torso, head, cheeks, front and rear paws. The last three
@@ -319,6 +326,7 @@ export class Sim {
   constructor(mode = 'stage', opts = {}) {
     this.mode = mode;                 // 'stage' | 'tutorial' | 'boss'
     this.ownedSkills = (opts.skills ?? 0) & SKILL_MASK;
+    this.rimSweatSeen = !!opts.rimSweatSeen;
     this.fxSeed = opts.seed ?? 12345;
     this.rivalSeed = opts.seed ?? 0;
     this.stage = STAGE_ROSTERS[opts.stage] ? opts.stage : 0;
@@ -334,14 +342,13 @@ export class Sim {
     this.events.length = 0;
     this.rng = new Rng(this.fxSeed);
     this.inputTick = 0; this.queuedJump = null; this.queuedAttack = ATK.NONE;
-    this.saucerAngle = 0; this.omega = 2.2; this.wobble = 0; this.rimGrace = 0;
+    this.saucerAngle = 0; this.omega = 2.2; this.wobble = 0; this.rimGrace = 0; this.rimFocus = 0;
     this.p = {
       a: HOME, r: CRUISE_RADIUS, vr: 0, h: 0, vy: 0, pose: POSE.RUN, yaw: Math.PI - HOME, pitch: 0, roll: 0,
       stride: 0, strideRate: 4, stability: 1, panic: 0, squash: 1, spinYaw: 0, sideSpin: 0,
       offTimer: 0, running: false, airPitch: 0, airRoll: 0, airYaw: 0,
     };
     this.attack = ATK.NONE; this.dashSpeed = 0; this.coast = 0; this.lastDTick = -99;
-    this.rollTimer = 0; this.landWindow = 0; this.prelandD = 0;
     this.rollDustT = 0; this.rollPaw = -1;
     this.driftTimer = 0; this.driftDir = 0; this.driftHot = false; this.driftPoint = null;
     this.pumpKey = null; this.pumpTick = -99; this.pumpCount = 0;
@@ -375,7 +382,9 @@ export class Sim {
 
   _frame(inp, dt, simulate) {
     this.events.length = 0;
-    this.time = ++this.tick / 60;
+    ++this.tick;
+    if (this.rimFocus) { --this.rimFocus; return; }
+    this.time = this.tick / 60;
     if (this.tutFocus && --this.tutFocus) return;
     this._timers(dt);
     if (simulate) this._stepFx(dt);
@@ -415,7 +424,7 @@ export class Sim {
       this.lastKo = (Math.round(this.lastKo * 60) + 1) / 60;
       const onLip = f(this.p.r) >= f(SAUCER_R);
       if (!simulate && !(onLip && this.rimGrace >= RIM_TICKS - 1)) {
-        if (onLip) ++this.rimGrace;
+        if (onLip) this._touchRim();
         const pose = this.p.pose, sway = this.driftDir;
         this._sampleInput(inp, dt);
         if (pose !== this.p.pose || sway !== this.driftDir) this._pose(dt);
@@ -455,6 +464,15 @@ export class Sim {
     } else if (this.boss) this._bossStep(dt);
   }
 
+  _touchRim() {
+    if (!this.rimSweatSeen) {
+      this.rimSweatSeen = true;
+      this.rimFocus = RIM_FOCUS_TICKS;
+      this.flash = this.shake = 0;
+    }
+    return ++this.rimGrace;
+  }
+
   _recover() {
     this.p.stability = Math.min(1, add(this.p.stability, Math.min(mul(this.omega, 0.00066666667), 0.002)));
   }
@@ -473,7 +491,9 @@ export class Sim {
     this.shake = countdown(this.shake, 0.025);
     if (this.shock) {
       this.shock.t = countdown(this.shock.t, dt);
-      this.shock.r = Math.min(2.4, add(this.shock.r, 0.1025));
+      const next = add(this.shock.r, this.shock.counter ? .1025 : .15375);
+      this.shock.r = this.shock.counter ? Math.min(f(2.4), next) :
+        next >= f(3.599999) ? f(3.6) : next;
       if (!this.shock.t) this.shock = null;
     }
     this.slowCd = countdown(this.slowCd, dt);
@@ -490,9 +510,9 @@ export class Sim {
     this.rimGrace = 0;
     this.attack = this.queuedAttack = ATK.NONE;
     this.queuedJump = this.cine = null;
-    this.chargeT = this.p.spinYaw = this.coast = this.dashSpeed = this.rollTimer = 0;
+    this.chargeT = this.p.spinYaw = this.coast = this.dashSpeed = 0;
     this.ghosts.length = this.ghostTicks = 0;
-    this.landWindow = this.prelandD = this.trickTimer = 0;
+    this.trickTimer = 0;
     this.p.vr = this.p.vy = 0; this.p.pose = POSE.RUN;
   }
 
@@ -572,26 +592,19 @@ export class Sim {
     this.wsHold = Math.max(this.wHold, this.sHold);
     if (edge.has('A')) this.lastATick = this.inputTick;
 
-    const rolling = this.attack === ATK.ROLL || this.queuedAttack === ATK.ROLL;
-    if (!rolling && edge.has('D') && this.attack !== ATK.CHARGE) {
-      if (!grounded) {
-        if (skills & SKILL.ROLL) this.prelandD = LAND_SECS;
-      } else if ((skills & SKILL.ROLL) && this.landWindow > 0) {
-        this.lastDTick = -99; this.queuedAttack = ATK.ROLL;
-      } else if (skills & SKILL.DASH) {
-        if (this.inputTick - this.lastDTick <= 13) {
-          this.queuedAttack = ATK.DASH; this.lastDTick = -99;
-        } else this.lastDTick = this.inputTick;
-      }
+    if (grounded && edge.has('D') && this.attack !== ATK.CHARGE && (skills & SKILL.DASH)) {
+      if (this.inputTick - this.lastDTick <= 13) {
+        this.queuedAttack = ATK.DASH; this.lastDTick = -99;
+      } else this.lastDTick = this.inputTick;
     }
 
     // Even a locked wheel masks its final A or W/S. A completed circle
-    // outranks DD and a lone landing D, but cannot overwrite a queued jump.
-    if (!rolling && edge.size) this._sampleWheel(edge);
-    const circle = grounded && !rolling && (jump || this.ring.at(-1)?.t === this.inputTick) && this._circleDone();
+    // outranks DD, but cannot overwrite a queued jump.
+    if (edge.size) this._sampleWheel(edge);
+    const circle = grounded && (jump || this.ring.at(-1)?.t === this.inputTick) && this._circleDone();
     if (circle && (skills & SKILL.SPIN_CHARGE) && !jump && !this.queuedJump) {
       this.ring.length = 0;
-      this.lastDTick = -99; this.landWindow = 0; this.chargeT = 0.65;
+      this.lastDTick = -99; this.chargeT = 0.65;
       if (this.attack !== ATK.CHARGE) {
         this.queuedAttack = this.attack = ATK.CHARGE;
         p.pose = POSE.CHARGE; p.spinYaw = this.dashSpeed = 0;
@@ -615,7 +628,7 @@ export class Sim {
       this.queuedJump = { pose, dir };
     }
 
-    if (!(skills & SKILL.DRIFT) || !grounded || this.queuedJump || this.queuedAttack === ATK.ROLL ||
+    if (!(skills & SKILL.DRIFT) || !grounded || this.queuedJump ||
         this.queuedAttack === ATK.DASH || (this.attack && this.attack !== ATK.DRIFT) || f(this.omega) < f(OMEGA50)) {
       this._endDrift();
     } else this._pump(edge, dt);
@@ -629,7 +642,6 @@ export class Sim {
     const jump = this.queuedJump, attack = this.queuedAttack;
     this.queuedJump = null; this.queuedAttack = ATK.NONE;
     let axelLanded = false;
-    if (!p.h && !p.vy) this.landWindow = countdown(this.landWindow, dt);
     if (jump) {
       this._launch(jump.pose, jump.dir, dt);
     } else if (p.h || p.vy) {
@@ -639,12 +651,6 @@ export class Sim {
         axelLanded = p.pose === POSE.AXEL;
         this._land();
       }
-      else if (!inp.edge.has('D')) this.prelandD = countdown(this.prelandD, dt);
-    } else if (this.attack === ATK.ROLL) {
-      this.rollTimer = countdown(this.rollTimer, dt);
-      if (!this.rollTimer) { this.attack = ATK.NONE; p.pose = POSE.RUN; }
-    } else if (attack === ATK.ROLL) {
-      this._startRoll();
     } else if (attack === ATK.CHARGE) {
       this._award(TRICK.CHARGE);
     } else if (attack === ATK.DRIFT) {
@@ -652,6 +658,7 @@ export class Sim {
     } else if (attack === ATK.DASH) {
       this.omega = Math.min(add(this.omega, 3), OMEGA_MAX); this.coast = 0.5; this.dashSpeed = 7.2;
       this.attack = ATK.DASH; p.pose = POSE.DASH; this._award(TRICK.DASH);
+      this.cut('charge', 0.15);
     } else if (this.attack === ATK.DASH) {
       this.dashSpeed = mul(this.dashSpeed, 0.84);
       if (this.dashSpeed <= 1.5) { this.dashSpeed = 0; this.attack = ATK.NONE; p.pose = POSE.RUN; }
@@ -660,7 +667,10 @@ export class Sim {
     if (p.pose === POSE.CHARGE) p.spinYaw = add(p.spinYaw, mul(24, dt));
     if (p.stability <= 0 && this.attack !== ATK.DASH && !tut) { this._failSpinout(); return; }
 
-    if (!p.h && !p.vy) {
+    const air = !!(p.h || p.vy);
+    if (air) {
+      this.omega = clamp(sub(this.omega, mul(add(.85, mul(.34, this.omega)), dt)), 2.2, wMax);
+    } else {
       if (this.attack === ATK.CHARGE || (this.attack === ATK.DRIFT && !held.has('D'))) {
         // A successful pump holds speed on its own frame.
         if (this.attack !== ATK.DRIFT || this.driftTimer !== 0.65) {
@@ -680,14 +690,15 @@ export class Sim {
     // At the lip A or off-throttle W overrides pressure and recoil.
     // S cancels the catch. Drag alone cannot take us below 100 RPM.
     const W = held.has('W'), S = held.has('S');
-    const catchRim = !tut && this.rimGrace > 0 && !S && (held.has('A') || (W && !held.has('D')));
-    const redline = f(this.omega) >= f(OMEGA100);
+    const catchRim = !air && !tut && this.rimGrace > 0 && !S && (held.has('A') || (W && !held.has('D')));
+    const redline = !air && f(this.omega) >= f(OMEGA100);
     if (catchRim || redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(BONK_SECONDS - 1.5/60))) {
       if (catchRim) this.omega = Math.min(this.omega, Math.max(f(OMEGA100), mul(this.omega, RIM_DRAG)));
       const track = this.boss ? 8 : tut ? 0 : this.stage;
-      const base = catchRim || (!redline && (p.h || p.vy)) ? 0 : outward(this.omega, track, p.vr, !tut && !this.boss);
-      const steer = catchRim ? -1 : Number(S) - Number(W);
-      const min = sub(base, 3), target = Math.min(add(base, 3 * steer), 3.2);
+      const base = catchRim || air ? 0 : outward(this.omega, track, p.vr, !tut && !this.boss);
+      const u = clamp(div(sub(p.r, .60), sub(SAUCER_R, .60)), 0, 1);
+      const steer = catchRim || (W && !S) ? -3 : S && !W ? mul(3, Math.max(.18, cos(mul(u, Math.PI/2)))) : 0;
+      const min = sub(base, 3), target = Math.min(add(base, steer), 3.2);
       p.vr = add(p.vr, mul(sub(target, p.vr), 0.19));
       if (min > 0) p.vr = Math.max(p.vr, min);
     }
@@ -695,22 +706,26 @@ export class Sim {
     if (p.r <= f(0.60)) { p.r = 0.60; p.vr = 0; }
     if (protectedLesson && p.r >= f(3.90)) { p.r = 3.90; p.vr = 0; }
 
-    const err = shortArc(sub(HOME, p.a));
-    p.offTimer = Math.abs(err) > f(0.30) ? Math.min(1, add(p.offTimer, dt)) : 0;
-    let rate = mul(err, add(2.2, mul(18, p.offTimer)));
-    if (!p.h && !p.vy) {
-      const sprint = held.has('D') || this.attack === ATK.DASH || this.attack === ATK.ROLL;
-      const slip = sprint ? add(-0.36, mul(-0.035, this.omega)) : add(0.24, mul(0.10, this.omega));
-      rate = add(slip * 0.5, 2 * rate);
+    if (p.pose === POSE.BACK) {
+      p.offTimer = 0;
+      p.angleStep = mul(.88, dt);
+    } else {
+      const err = shortArc(sub(HOME, p.a));
+      p.offTimer = Math.abs(err) > f(0.30) ? Math.min(1, add(p.offTimer, dt)) : 0;
+      let rate = mul(err, add(2.2, mul(18, p.offTimer)));
+      if (!air) {
+        const sprint = held.has('D') || this.attack === ATK.DASH;
+        const slip = sprint ? add(-0.36, mul(-0.035, this.omega)) : add(0.24, mul(0.10, this.omega));
+        rate = add(slip * 0.5, 2 * rate);
+      }
+      const downhill = 2 * Math.cos(f(p.a)) * Math.sin(f(TILT));
+      p.angleStep = mul(sub(sub(rate, this.dashSpeed), downhill), dt);
     }
-    rate = sub(sub(rate, this.dashSpeed), mul(2.4, this.rollTimer));
-    const downhill = 2 * Math.cos(f(p.a)) * Math.sin(f(TILT));
-    p.angleStep = mul(sub(rate, downhill), dt);
     p.a = orbit(p.a, p.angleStep);
     // Count a pre-step crossing and a post-motion crossing only once.
     // On the last tick keep the true takeoff point for the ragdoll.
     if (!tut && (f(p.prevR) > f(SAUCER_R) || f(p.r) >= f(SAUCER_R))) {
-      if (++this.rimGrace >= RIM_TICKS) { this._failEject(); return; }
+      if (this._touchRim() >= RIM_TICKS) { this._failEject(); return; }
       p.r = SAUCER_R; p.vr = 0;
     }
 
@@ -738,7 +753,7 @@ export class Sim {
 
   _running(held) {
     if (this.p.h || this.p.vy) return;
-    this.p.running = held.has('D') || this.attack === ATK.DRIFT || this.attack === ATK.ROLL ||
+    this.p.running = held.has('D') || this.attack === ATK.DRIFT ||
       this.attack === ATK.CHARGE || this.dashSpeed > .50 || f(this.omega) > f(5.8);
   }
 
@@ -771,7 +786,6 @@ export class Sim {
       p.pitch = add(p.pitch, mul(p.pose === POSE.FRONT ? 16 : -15, dt));
     } else {
       p.pitch = add(mul(cos(p.a), this.tilt), mul(0.16, speed));
-      if (p.pose === POSE.ROLL) p.pitch = add(p.pitch, mul(add(sub(ROLL_SECS, this.rollTimer), dt), ROLY_SPIN));
     }
   }
 
@@ -864,7 +878,8 @@ export class Sim {
     if (this.attack === ATK.DRIFT) this._endDrift();
     // Like physics.asm actions, every launch consumes the ground attack.
     this.attack = ATK.NONE; this.dashSpeed = 0; this.lastDTick = -99; this.chargeT = 0; p.spinYaw = 0;
-    this.rollTimer = this.landWindow = this.prelandD = 0;
+    this.coast = 0;
+    p.vr = Math.min(p.vr, 0);
     this.pumpCount = 0;
     p.pose = pose; p.vy = JUMP_V[pose]; p.h = mul(p.vy, dt);
     if (pose === POSE.SIDE) { p.vr = 1.65 * dir; p.sideSpin = 20 * dir; }
@@ -881,25 +896,12 @@ export class Sim {
   _land() {
     const p = this.p;
     p.h = 0; p.vy = 0; p.pose = POSE.RUN;
-    this.landWindow = LAND_SECS;
-    if (this.prelandD > 0) this._startRoll();
   }
 
-  _shockwave() {
+  _shockwave(counter = false) {
     const [x, y, z] = this.playerPos();
-    this.shock = { x, y, z, r: 0.35, t: 0.36 };
+    this.shock = { x, y, z, r: f(counter ? .35 : .525), t: .36, counter };
     this.emit('shock');
-  }
-
-  _startRoll() {
-    if (this.attack === ATK.DRIFT) this._endDrift();
-    this.lastDTick = this.lastATick = -99; this.wsTap = 0;
-    this.ring.length = 0; this.pumpCount = 0;
-    this.landWindow = this.prelandD = 0;
-    this.rollTimer = ROLL_SECS;
-    this.attack = ATK.ROLL; this.p.pose = POSE.ROLL;
-    this.rollDustT = 0;
-    this._award(TRICK.ROLL);
   }
 
   _award(id) {
@@ -963,7 +965,7 @@ export class Sim {
     if (this.omega >= mul(OMEGA_MAX, 1.32)) this._release(false);
     this._failureShake();
   }
-  _failEject(reason = 'mars') {
+  _failEject(reason = 'rim') {
     if (reason !== 'ko') {
       this.p.yaw = sub(Math.PI, this.p.a);
       this.emit('spinout');
@@ -975,7 +977,7 @@ export class Sim {
 
   // Rim exits and KOs kick outward from the actual takeoff height. Only
   // a slip first sticks to the dish and then launches along its tangent.
-  _release(outwardKick, reason = 'mars') {
+  _release(outwardKick, reason = 'rim') {
     const F = this.fail, s = sin(this.p.a), c = cos(this.p.a);
     const speed = Math.max(8.5, mul(this.omega, F.r)), z = mul(c, speed);
     const tilt = f(TILT) + this.wobble;
@@ -990,7 +992,8 @@ export class Sim {
       vel[2] = impulse[2];
       for (let k = 0; k < 3; k++) prev[k] = sub(pos[k], mul(vel[k], 1 / 60));
     }
-    this.setCaption(reason === 'ko' ? 'KO!! HAMSTER PILEUP!!' : 'ON HIS WAY TO MARS!!', 4.5);
+    if (reason === 'ko') this.setCaption('KO!! HAMSTER PILEUP!!', 4.5);
+    else { this.caption = null; this.captionT = 0; }
     this.slow(reason === 'ko' ? 0.28 : 0.32, 0.19);
     this.emit('eject');
   }
@@ -1274,18 +1277,10 @@ export class Sim {
   }
 
   _fireEnemy(v) {
-    const type = v.ai, { cannon } = ENEMIES[type];
+    const type = v.ai;
     const { world, dir, port, vel } = gunPose(v, this.tilt, true);
     this.muzzles[v.i] = { type, world, dir, tick: 1 };
-    if (this.enemyProjs.length < 16) {
-      // Snapshot the sweep lane now, even though the aim is recomputed
-      // from each successive bore position. Remaining rounds are 2, 1, 0.
-      const aimR = type === 1 ? clamp(add(this.p.r, mul(v.shotsLeft - 1, 0.42)), MIN_TRACK, RIVAL_RIM) : this.p.r;
-      const q = { type, kind: cannon ? 'cannon' : 'bullet', world: world.slice(),
-        dir: dir.map(d => mul(d, cannon ? .1694 : .1177)), age: -1, aimA: f(this.p.a), aimR: f(aimR) };
-      aimRound(q, this.tilt);
-      insertSlot(this.enemyProjs, q);
-    }
+    if (this.enemyProjs.length < 16) insertSlot(this.enemyProjs, laneRound(v, world, this.tilt));
     // A saturated round pool still emits brass. Variation uses no gameplay RNG.
     let slot = 0;
     while (this.cases[slot]) slot++;
@@ -1329,28 +1324,20 @@ export class Sim {
       const q = this.enemyProjs[i];
       const cannon = q.kind === 'cannon';
       q.age = (q.age ?? 0) + 1;
-      if (!q.age) { // first draw is exactly at the cap, before collision
+      if (!q.age) { // first draw on the launch lane, before collision
         this.enemyProjs[keep++] = q;
         continue;
       }
-      if (q.age <= EXIT_TICKS && q.aimA !== undefined) {
-        for (let k = 0; k < 3; k++) q.world[k] = add(q.world[k], q.dir[k]);
-        aimRound(q, this.tilt);
-      } else {
-        // Scripted rounds without a muzzle snapshot start directly in flight.
-        q.ttl = sub(q.ttl, dt);
-        if (q.ttl <= 1e-5) continue;
-        const r = add(q.r, mul(q.vr, dt));
-        if (r <= 0 || (r > f(SAUCER_R) && r >= q.r)) continue;
-        const previous = q.world ?? worldPoint(q.a, q.r, this.tilt, q.h);
-        q.r = r; q.a = orbit(q.a, mul(q.av, dt));
-        if (cannon) q.vy = sub(q.vy, .1635);
-        q.h = add(q.h, mul(q.vy, dt));
-        if (!cannon) q.h = Math.max(f(.12), q.h);
-        q.world = worldPoint(q.a, q.r, this.tilt, Math.max(0, q.h));
-        if (q.h <= 0) { this._emitAt(q.world, 0x03ffbe42, 7); continue; }
-        q.dir = q.world.map((x, k) => sub(x, previous[k]));
-      }
+      q.ttl = sub(q.ttl, dt);
+      if (q.ttl <= 1e-5 || q.r <= 0 || q.r > f(SAUCER_R)) continue;
+      const previous = q.world ?? worldPoint(q.a, q.r, this.tilt, q.h);
+      q.a = orbit(q.a, mul(q.av, dt));
+      if (cannon) q.vy = sub(q.vy, .1635);
+      q.h = add(q.h, mul(q.vy, dt));
+      if (!cannon) q.h = Math.max(f(.12), q.h);
+      q.world = worldPoint(q.a, q.r, this.tilt, Math.max(0, q.h));
+      if (q.h <= 0) { this._emitAt(q.world, 0x03ffbe42, 7); continue; }
+      q.dir = q.world.map((x, k) => sub(x, previous[k]));
       if (this.fail) {
         this.enemyProjs[keep++] = q;
         continue;
@@ -1358,10 +1345,11 @@ export class Sim {
       const P = q.world;
       const shattered = wave && add(sq(sub(P[0], wave.x)), sq(sub(P[2], wave.z))) <= sq(wave.r);
       const d2 = add(this._trackGap(q.a, q.r, q.av, dt), sq(sub(sub(q.h, p.h), 0.20)));
-      const spin = this.attack === ATK.CHARGE, reach2 = f(cannon ? 0.09 : 0.0676);
-      const protectedHit = spin || q.age < 18 || this.bonkCd > 0;
-      if (shattered || d2 <= (protectedHit ? reach2 : mul(reach2, .5041))) {
-        if (shattered || spin) this._emitAt(P, 0x03ffbe42, 7);
+      const intercept = extendedAttack(this.attack), base2 = f(cannon ? .09 : .0676);
+      const reach2 = intercept ? mul(base2, sq(ATTACK_REACH)) :
+        q.age < 18 || this.bonkCd > 0 ? base2 : mul(base2, .5041);
+      if (shattered || d2 <= reach2) {
+        if (shattered || intercept) this._emitAt(P, 0x03ffbe42, 7);
         else if (q.age >= 18 && !this.bonkCd && !this.fail) {
           this._bonk(null, P);
           if (this.fail) {
@@ -1530,9 +1518,9 @@ export class Sim {
     if (v.meleeT > 0) d2 = Math.min(d2, this._trackGap(sub(v.a, div(spec.reach, v.r)), v.r, v.speed, dt));
     d2 = add(d2, sq(sub(v.h, p.h)));
     const c = mul(0.202, add(1, v.scale)), band = sq(add(c, 0.23));
-    // Keep full smash, tutorial and close-pass reach. Only a live
-    // unprotected hit uses the smaller radius, before squaring.
-    const reach = this.mode === 'tutorial' || this._attacking() ? c : mul(c, .73);
+    // Only the live dash and spin extend contact. The near-miss band stays fixed.
+    const reach = this.mode === 'tutorial' ? c : extendedAttack(this.attack) ? mul(c, ATTACK_REACH) :
+      this._attacking() ? c : mul(c, .73);
     if (d2 <= sq(reach)) {
       if (this.mode === 'tutorial') {
         if (this.tutFocus) return;
@@ -1969,7 +1957,7 @@ export class Sim {
     if (!(this.ownedSkills & SKILL.SPIN_CHARGE) || !B || !B.open || B.result) return;
     if (!this.shock) {
       if (this.attack !== ATK.CHARGE) return;
-      this._shockwave();
+      this._shockwave(true);
     }
     const S = this.shock;
     // Match boss_counter: hit only when the expanding ring reaches the chair.
