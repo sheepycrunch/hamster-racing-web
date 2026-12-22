@@ -153,12 +153,13 @@ export const BOSS_FIGHT_TICKS = 5400;
 export const CLAW_SLAM = 1, CLAW_CENTER_SPIN = 5, CLAW_MULTI_SLAM = 6;
 export const CLAW_WEAK_TICKS = 120;
 const SLAM_WARN = 39, SLAM_ACTIVE = 5, MULTI_BEAT = 44, SPIN_WARN = 48;
+const SPIN_REACH = 44, SPIN_RETURN = 28, SPIN_SEAT = 1.875;
 // gameplay.asm boss_cues. Time within one HP pattern stops on stagger.
 // All orbs retire before a claw can hit, including on a missed repeat.
 const BOSS_WAVES = [null,
   { loop: 736, first: 31, second: 121, retire: 224, speed: 1, single: 224, multi: 444 },
-  { loop: 784, first: 295, second: 373, retire: 484, speed: 1.23, multi: 490, span: 192, step: .057268616 },
-  { loop: 720, first: 500, second: 555, third: 610, retire: 714, speed: 1.48, multi: 224, span: 144, step: -.087266463 },
+  { loop: 784, first: 295, second: 373, retire: 484, speed: 1.23, multi: 490, span: 192, lead: 85*Math.PI/180, step: TAU/192 },
+  { loop: 720, first: 500, second: 555, third: 610, retire: 714, speed: 1.48, multi: 224, span: 144, lead: 70*Math.PI/180, step: -TAU/144 },
 ];
 
 export const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -798,7 +799,8 @@ export class Sim {
     if (catchRim || redline || (p.pose !== POSE.SIDE && this.bonkCd <= f(BONK_SECONDS - 1.5/60))) {
       if (catchRim) this.omega = Math.min(this.omega, Math.max(f(OMEGA100), mul(this.omega, RIM_DRAG)));
       const track = this.boss ? 8 : tut ? 0 : this.stage;
-      const base = catchRim || air ? 0 : outward(this.omega, track, p.vr, !tut && !this.boss);
+      const atLip = this.boss && f(this.omega) <= f(2.2) && p.r >= f(3.80);
+      const base = catchRim || air || atLip ? 0 : outward(this.omega, track, p.vr, !tut && !this.boss);
       const u = clamp(div(sub(p.r, .60), sub(SAUCER_R, .60)), 0, 1);
       const steer = catchRim || (W && !S) ? -3 : S && !W ? mul(3, Math.max(.18, cos(mul(u, Math.PI/2)))) : 0;
       const min = sub(base, 3), target = Math.min(add(base, steer), 3.2);
@@ -806,7 +808,10 @@ export class Sim {
       if (min > 0) p.vr = Math.max(p.vr, min);
     }
     p.r = add(p.r, mul(p.vr, dt));
-    if (p.r <= f(0.60)) { p.r = 0.60; p.vr = 0; }
+    // Ease the inner stop out with the chair. Ordinary lanes start at 1.5 m.
+    const rotor = this.boss?.claw;
+    const inner = rotor?.kind === CLAW_CENTER_SPIN ? add(.60, mul(.70, rotor.blend)) : .60;
+    if (p.r <= f(inner)) { p.r = inner; p.vr = 0; }
     if (protectedLesson && p.r >= f(3.90)) { p.r = 3.90; p.vr = 0; }
 
     if (p.pose === POSE.BACK) {
@@ -2025,7 +2030,14 @@ export class Sim {
       if (B.timer < 99) {
         B.exitT = ++B.timer;
         B.yaw = add(B.yaw, mul(B.exitT, 0.0035)); B.bank = mul(B.exitT, 0.013);
-        B.x = add(B.x, 0.019); B.y = add(B.y, mul(B.exitT - 14, 0.0026));
+        B.x = add(B.x, 0.019);
+        if (B.exitBlend) {
+          const old = B.exitBlend;
+          B.exitBlend = ease(div(SPIN_RETURN-B.exitT, SPIN_RETURN));
+          B.z = mul(2.48, sub(1, B.exitBlend));
+          B.y = add(B.y, mul(1.36, sub(sq(old), sq(B.exitBlend))));
+        }
+        B.y = add(B.y, mul(B.exitT, .0026));
       }
       this._jog(dt);
       return;
@@ -2036,7 +2048,8 @@ export class Sim {
     B.x = f(f(1.13) * sway); B.bank = f(f(0.025) * sway);
     B.z = f(f(2.48) + f(0.22) * Math.sin(f(0.038) * t));
     B.y = f(f(2.56) + f(0.675) + f(0.069) * Math.sin(f(0.061) * t));
-    B.yaw = clamp(mul(0.24, sub(B.x, this.playerPos()[0])), -0.53, 0.53);
+    B.y = add(B.y, add(mul(1.30, Math.max(0, sub(B.z,2.48))), mul(.10, sq(B.x))));
+    B.yaw = clamp(mul(0.24, sub(B.x, this.playerPos()[0])), f(-.53), f(.53));
     if (B.stun) { B.bank = f(f(0.21) * Math.sin(f(0.236) * B.stun)); B.stun--; }
     if (!B.stun) {
       B.beat = B.beat % BOSS_WAVES[B.wave].loop + 1;
@@ -2056,6 +2069,14 @@ export class Sim {
     this._bossAct();
     this._bossOrbs(dt);
     this._bossClaws(dt);
+    if (B.claw?.kind === CLAW_CENTER_SPIN) {
+      const k = B.claw.blend, rest = sub(1, k);
+      B.chuckle = 0;
+      // Lead with the horizontal glide, then settle. Reverse this path on a parry.
+      B.x = mul(B.x, rest); B.z = mul(B.z, rest); B.bank = mul(B.bank, rest);
+      B.y = add(B.y, mul(sub(SPIN_SEAT, B.y), sq(k)));
+      B.yaw = sub(mul(B.yaw, rest), mul(shortArc(B.claw.angle), k));
+    }
     if (!B.hp) this._bossEnd();
     else this._recover();
   }
@@ -2129,9 +2150,9 @@ export class Sim {
       if (!kind) return;
       const spin = kind === CLAW_CENTER_SPIN, multi = kind === CLAW_MULTI_SLAM;
       c = B.claw = {
-        kind, side: multi || (spin && W.step < 0) ? 2 : 1, strike: multi ? 1 : 0,
+        kind, side: spin ? 3 : multi ? 2 : 1, strike: multi ? 1 : 0,
         radius: spin ? 4 : multi ? 0 : clamp(f(p.r), f(.95), f(3.8)),
-        angle: f(p.a), base: spin ? sub(p.a, Math.sign(W.step) * 2.35619449) : 0,
+        angle: f(p.a), base: spin ? add(p.a, W.lead) : 0,
         age: 0, warn: spin ? SPIN_WARN : SLAM_WARN, active: spin ? W.span + 1 : SLAM_ACTIVE,
         hit: false, retract: 0, hands: [], from: null,
       };
@@ -2147,9 +2168,14 @@ export class Sim {
     const spin = c.kind === CLAW_CENTER_SPIN, t = c.age - c.warn;
     if (c.phase === 3 || t >= c.active + (spin ? 0 : CLAW_WEAK_TICKS)) {
       B.open = false;
-      if (c.retract === 18) { B.claw = null; return; }
+      const duration = spin ? SPIN_RETURN : 18;
+      if (c.retract === duration) { B.claw = null; return; }
       c.phase = 3;
-      c.blend = ease(div(18 - c.retract++, 18));
+      c.blend = ease(div(duration - c.retract++, duration));
+      if (spin) {
+        this._spinHands(c, 0);
+        return;
+      }
       const hand = c.hands[0];
       hand[1] = add(hand[1], .055);
       hand[3] = Math.min(1, add(hand[3], .055));
@@ -2160,35 +2186,42 @@ export class Sim {
       while (c.angle < 0) c.angle = add(c.angle, TAU);
       while (c.angle >= f(TAU)) c.angle = sub(c.angle, TAU);
     }
-    c.target = worldPoint(c.angle, c.radius, this.tilt);
     c.phase = t < 0 ? 1 : t < c.active ? 2 : 4;
     c.blend = 1;
+    const open = t < 0 ? sub(1, sq(Math.max(0, add(1, div(t, 8))))) : 0;
+    if (spin) {
+      const opposite = this._spinHands(c, open);
+      if (t < 0) { c.blend = ease(div(c.age, SPIN_REACH)); return; }
+      const radius = Math.min(f(p.r), 4), speed = mul(W.step, 60);
+      const right = this._trackGap(c.angle, radius, speed, dt);
+      const left = this._trackGap(opposite, radius, speed, dt);
+      const gap = Math.min(left, right);
+      if (this.bossShockCheck(gap, [0, SPIN_SEAT, 0])) return;
+      // The two 0.75 m release zones cannot overlap outside the inner stop.
+      if (gap >= f(.5625)) c.hit = false;
+      if (c.hit || gap > f(.1225)) return;
+      c.hit = true;
+      if (f(p.h) >= f(.42)) this._bossDodge();
+      else if (!this.bonkCd) this._bossBonk(worldPoint(left < right ? opposite : c.angle, radius, this.tilt, .28));
+      return;
+    }
+    c.target = worldPoint(c.angle, c.radius, this.tilt);
     const hand = c.hands[0] = [...c.target, 0];
     hand[1] = add(hand[1], .28);
     if (t < 0) {
       const reach = ease(div(c.age, 16));
-      hand[3] = sub(1, sq(Math.max(0, add(1, div(t, 8)))));
-      if (!spin) hand[1] = add(hand[1], mul(2.2, hand[3]));
+      hand[3] = open;
+      hand[1] = add(hand[1], mul(2.2, hand[3]));
       if (c.from) {
         for (let i = 0; i < 4; i++) hand[i] = add(c.from[i], mul(sub(hand[i], c.from[i]), reach));
       } else c.blend = reach;
       return;
     }
 
-    // Test the same moving spoke as the 3D links, all the way to r=4.
-    const radius = spin ? Math.min(f(p.r), 4) : c.radius;
-    const gap = this._trackGap(c.angle, radius, spin ? mul(W.step, 60) : 0, dt);
+    const gap = this._trackGap(c.angle, c.radius, 0, dt);
     B.open = c.phase === 4;
-    if ((!c.strike || c.strike === 3) && this.bossShockCheck(gap, spin ? [0, 1.4, 0] : hand)) return;
+    if ((!c.strike || c.strike === 3) && this.bossShockCheck(gap, hand)) return;
     if (B.open) return;
-    if (spin) {
-      if (gap >= f(.5625)) c.hit = false;
-      if (c.hit || gap > f(.1225)) return;
-      c.hit = true;
-      if (f(p.h) >= f(.42)) this._bossDodge();
-      else if (!this.bonkCd) this._bossBonk(worldPoint(c.angle, radius, this.tilt, .28));
-      return;
-    }
     if (!c.hit && !this.bonkCd && add(gap, sq(p.h)) <= f(.1089)) {
       c.hit = true;
       this._bossBonk(hand.slice(0, 3));
@@ -2197,6 +2230,15 @@ export class Sim {
       this.emit('bump');
       this._strike(hand.slice(0, 3), 0x06ffae41, true);
     }
+  }
+  _spinHands(c, open) {
+    // Index zero stays the primary grip (+X), including the shared target.
+    const opposite = orbit(c.angle, Math.PI);
+    c.target = worldPoint(c.angle, c.radius, this.tilt);
+    c.hands[0] = [...c.target, open];
+    c.hands[0][1] = add(c.target[1], .28);
+    c.hands[1] = [...worldPoint(opposite, c.radius, this.tilt, .28), open];
+    return opposite;
   }
   bossShockCheck(gap, target) {
     const B = this.boss, c = B?.claw, p = this.p;
@@ -2242,6 +2284,7 @@ export class Sim {
   _bossEnd() {
     const B = this.boss;
     if (B.hp || B.result) return;
+    B.exitBlend = B.claw?.kind === CLAW_CENTER_SPIN ? 1 : 0;
     this._bossDisarm();
     B.result = 'win'; B.phase = 3; B.timer = 0;
     this.score += 9000 + (B.counters ? 35000 : 0);

@@ -1,6 +1,6 @@
 // Instrumentable JS rasterizer for mesh, rig and effect tests. The browser,
 // previews and parity captures call raster_render_frame via core.js.
-import { HUD_FONT } from './font.js?v=c3517014';
+import { HUD_FONT } from './font.js?v=2e0cc4da';
 
 export const W = 320, H = 240;
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];

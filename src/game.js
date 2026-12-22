@@ -1,16 +1,16 @@
 // Inspectable JS state machine for component tests. main.js, preview.mjs
 // and the comparison tools use the shared ASM implementation in runtime.js.
-import { W, H, m4, lerp } from './renderer.js?v=c3517014';
-import { abi as A, prepareCore } from './core.js?v=c3517014';
+import { W, H, m4, lerp } from './renderer.js?v=2e0cc4da';
+import { abi as A, prepareCore } from './core.js?v=2e0cc4da';
 import { Sim, CUP_SLOPE, OMEGA100, OMEGA_MAX, POSE, ATK, SKILL, LESSON, clamp, smooth, trackPoint, trackSurface, rivalPosition, rankFor, Rng, TAU,
-  BOSS_FIGHT_TICKS, CLAW_CENTER_SPIN, CLAW_MULTI_SLAM, CLAW_WEAK_TICKS } from './sim.js?v=c3517014';
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=c3517014';
-import { Dialogue, SHOT } from './dialogue.js?v=c3517014';
-import { STORY } from './story_data.js?v=c3517014';
-import { SFX } from './audio.js?v=c3517014';
-import { buildLogoMask, LOGO_INK } from './font.js?v=c3517014';
+  BOSS_FIGHT_TICKS, CLAW_CENTER_SPIN, CLAW_MULTI_SLAM, CLAW_WEAK_TICKS } from './sim.js?v=2e0cc4da';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=2e0cc4da';
+import { Dialogue, SHOT } from './dialogue.js?v=2e0cc4da';
+import { STORY } from './story_data.js?v=2e0cc4da';
+import { SFX } from './audio.js?v=2e0cc4da';
+import { buildLogoMask, LOGO_INK } from './font.js?v=2e0cc4da';
 import { STAGES, TUTORIAL_STAGE, WARDROBE, shopScale, drawStage, drawDishActors, drawTitleScene, drawHand, drawShop, drawBoss, drawOrbs,
-  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=c3517014';
+  hamsterRig, hamsterModel, drawHamster, drawGameOver, tutorialSpot, TEX } from './scene.js?v=2e0cc4da';
 
 const makePreview = await prepareCore();
 const C = { INK: [0x10, 0x0f, 0x1b], CREAM: [0xff, 0xf4, 0xd1], MINT: [0x67, 0xff, 0xac], GOLD: [0xff, 0xdb, 0x56],

@@ -1,9 +1,9 @@
 // 3D scene assembly: hamster 8-segment rig (raster.asm skinning + r_poses), stage arena,
 // shop counter with the rigged clerk, Lord Cheekpuff, FX decals. Pure drawing, no DOM.
-import { actorFX } from './engine_data.js?v=c3517014';
-import { parseMesh, parseTexture } from './hpk.js?v=c3517014';
-import { m4, W, H } from './renderer.js?v=c3517014';
-import { POSE, TRICK, CLAW_SLAM, CLAW_MULTI_SLAM, CLAW_CENTER_SPIN, LESSON, ENEMIES, FORM_WALL, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, tankModel, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=c3517014';
+import { actorFX } from './engine_data.js?v=2e0cc4da';
+import { parseMesh, parseTexture } from './hpk.js?v=2e0cc4da';
+import { m4, W, H } from './renderer.js?v=2e0cc4da';
+import { POSE, TRICK, CLAW_SLAM, CLAW_MULTI_SLAM, CLAW_CENTER_SPIN, LESSON, ENEMIES, FORM_WALL, SAUCER_R, CUP_SLOPE, trackSurface, trackPoint, rivalPosition, rivalCars, tankModel, caseSpinTime, OMEGA_MAX, clamp, smooth, TAU } from './sim.js?v=2e0cc4da';
 
 export const MESH = { HAMSTER: 0, SAUCER: 1, CAGE: 2, HAND: 3, BLANKET: 4, SEED: 5, FLOWER: 6, RIBBON: 7, HEADBAND: 8,
   DRIFT: 9, TUT_LAB: 10, SHOPKEEPER: 18, BOSS_CHAIR: 19, BOSS_HAMSTER: 20, BOSS_ORB: 21, ENEMY_PROP_0: 22,
@@ -714,8 +714,9 @@ function aboveDish(obj, tilt) {
 function bossShadows(r, B, tilt, tick) {
   if (B.result === 'win' && B.timer >= 99) return;
   const floor = trackSurface(B.x,B.z,tilt);
-  const height = Math.max(0, B.y - floor - .762);
-  castActor(r,[B.x,floor+height,B.z],height,1.55,tilt);
+  const scale = bossScale(B);
+  const height = Math.max(0, B.y - floor - .762*scale);
+  castActor(r,[B.x,floor+height,B.z],height,1.55*scale,tilt);
   bossArms(r,B,tick,tilt,true);
   clawMarks(r,B,tilt);
   for (const o of B.orbs) {
@@ -2633,6 +2634,12 @@ const CLAW = {
   ]),
 };
 
+// The last counter disarms the rig immediately. Its withdrawal still plays.
+function bossSpread(B) {
+  return B.claw?.kind === CLAW_CENTER_SPIN ? B.claw.blend : B.exitBlend || 0;
+}
+function bossScale(B) { return 1 - .28*bossSpread(B); }
+
 // Solve once per pass from the same pin positions, so the links, palms,
 // contact shadows and rotating hazard stay on the bowl as it wobbles.
 function bossArms(r, B, tick, tilt, shadows) {
@@ -2662,57 +2669,64 @@ function bossArms(r, B, tick, tilt, shadows) {
 
   for (const side of [1,2]) {
     const sign = side === 1 ? -1 : 1;
-    const c = B.claw?.side === side ? B.claw : null, k = c?.blend ?? 0;
-    const spin = c?.kind === CLAW_CENTER_SPIN && k > 0, weak = c?.phase === 4;
+    const c = B.claw?.side & side ? B.claw : null;
+    const spin = bossSpread(B), k = spin || c?.blend || 0, weak = c?.phase === 4;
+    const reach = spin ? 0 : k;
     const spring = Math.sin(((tick & 511) + side*8) * .061359232);
     let grip = m4.apply(seat, sign*(1.572+.019*spring), .365+.049*spring, -.25-.02*spring);
     let gap = .354 + .063*spring;
-    if (c) {
+    if (c && !spin) {
       grip = mix(grip,c.hands[0],k);
       gap += (c.hands[0][3]-gap)*k;
     }
-    const up = unit(mix(rotate([sign*.322,.926,.199]),[0,1,.22],k));
-    const spread = unit(cross(up,mix(axes[2],[0,0,Math.sign(axes[2][2]) || 1],k)));
-    const wrist = [spread,up,cross(spread,up)];
-    const size = spin ? .70 : 1;
-    const pin = offset(grip,up,size*(spin ? .25 : .418));
-    const shoulder = m4.apply(seat,sign*1.006,.325,.12);
+    let up = unit(mix(rotate([sign*.322,.926,.199]),[0,1,.22],reach));
+    let hinge = mix(axes[2],[0,0,Math.sign(axes[2][2]) || 1],reach);
+    let pin = offset(grip,up,.418);
+    let shoulder = m4.apply(seat,sign*1.006,.325,.12);
     const delta = offset(pin,shoulder,-1);
     const [x,y,z] = axes.map(a => dot(a,delta));
-    const bend = [sign*(.176 + k*(.737+Math.max(-.26,.18*sign*x))),
-      .838 + k*Math.max(-.36,.125*y), .06 + k*Math.max(-4,.219*z)];
+    const bend = [sign*(.176 + reach*(.737+Math.max(-.26,.18*sign*x))),
+      .838 + reach*Math.max(-.36,.125*y), .06 + reach*Math.max(-4,.219*z)];
     const extended = k > 0 && (c?.kind === CLAW_SLAM || c?.kind === CLAW_MULTI_SLAM);
     const upper = unit(bend).map(v => v*.851);
-    const elbow = offset(shoulder, rotate(extended ?
+    let elbow = offset(shoulder, rotate(extended ?
       offset(upper,[sign*2,-.65+.8*gap,-4.40],k) : upper));
 
     let end = pin;
     if (spin) {
-      const nodes = [0,1,2,3].map(radius => {
-        const p = trackPoint(c.angle, radius, tilt);
-        p[1] += c.hands[0][1] - c.target[1] + (radius ? 0 : .22);
-        return mix(pin,p,k);
-      });
-      nodes.push(pin); end = nodes[0];
-      for (let j=0; j<4; j++) {
+      const a = (c ? c.angle : -B.yaw) + (side === 1 ? Math.PI : 0);
+      const point = (radius,h) => offset(trackPoint(a,radius,tilt),[0,h,0]);
+      const tip = c ? c.hands[side === 1 ? 1 : 0] : [...point(4,.28),0];
+      const target = point(3.50,.30);
+      shoulder = mix(shoulder,m4.apply(seat,sign*.595,-.317,0),k);
+      elbow = mix(elbow,point(1.36,.32),k);
+      const nodes = [point(2,.273),point(2.78,.273),target].map(q => offset(mix(pin,q,k), [0,2*k*(1-k),0]));
+      end = nodes[0]; pin = nodes[2];
+      up = unit(mix(up,unit(offset(target,tip,-1)),k));
+      hinge = mix(axes[2],[0,-sign,0],k);
+      gap += (.24+.34*tip[3]-gap)*k;
+      for (let j=0; j<2; j++) {
         if (shadows) {
           for (let i=0; i<5; i++) shade(mix(nodes[j],nodes[j+1],i/5),.54,65);
         } else {
           draw(CLAW.spoke, link(nodes[j],nodes[j+1]));
-          joint(nodes[j], j ? .168 : .265);
+          joint(nodes[j], .135);
         }
       }
     }
+    const spread = unit(cross(up,hinge));
+    const wrist = [spread,up,cross(spread,up)];
+    const size = 1 - .15*spin;
     if (shadows) {
       const castLink = (p,q) => {
         const n = Math.min(32, Math.trunc(5.5*Math.hypot(q[0]-p[0],q[2]-p[2])));
         if (n) for (let i=1; i<=n+1; i++) shade(mix(p,q,i/(n+1)),.54,29);
       };
-      if (extended) castLink(elbow,shoulder);
+      if (extended || spin) castLink(elbow,shoulder);
       castLink(end,elbow);
       shade(pin,.74,108);
     } else {
-      draw(CLAW.upper, extended ?
+      draw(CLAW.upper, extended || spin ?
         link(mix(shoulder,elbow,-.0625),mix(shoulder,elbow,1.0625)) : link(shoulder,elbow));
       const ram = m4.mul(link(elbow,end),m4.rotZ(k*1.075));
       draw(CLAW.ram,ram);
@@ -2749,19 +2763,24 @@ function clawMarks(r,B,tilt) {
     contactCast(r,[point[0],point[1]+.5,point[2]],radius,.72,tilt,[x/length,z/length,kind]);
   };
   if (c.kind === CLAW_CENTER_SPIN) {
-    const step = (c.side === 1 ? 1 : -1) * (c.phase === 1 ? TAU/8 : .32);
-    for (let i=c.phase === 1 ? 8 : 3; i>0; --i) {
-      const a = c.angle + i*step, sign = Math.sign(step);
-      mark(trackPoint(a,3.1,tilt),1.40,3,-Math.sin(a)*sign,Math.cos(a)*Math.cos(tilt)*sign);
+    const sign = B.wave === 3 ? -1 : 1, step = sign * .36;
+    const tipScale = 1.40 + .088*Math.sin(c.age*.28);
+    for (let arm=1; arm>=0; --arm) {
+      const base = c.angle + arm*Math.PI;
+      if (c.phase === 1) mark(trackPoint(base,3.5,tilt),tipScale,2);
+      for (let i=2; i>0; --i) {
+        const a = base + i*step;
+        mark(trackPoint(a,3.1,tilt),1.40,3,-Math.sin(a)*sign,Math.cos(a)*Math.cos(tilt)*sign);
+      }
     }
+    return;
   }
   if (c.phase === 1 || c.phase === 4) mark(c.target,1.56+.088*Math.sin(c.age*.28),c.phase === 1 ? 2 : 4);
 }
 
 export function drawBoss(r, pack, B, tick, tilt = .28) {
   bossArms(r,B,tick,tilt,false);
-  const m = m4.trs(B.x, B.y, B.z, B.yaw, B.lean * 0.3, B.bank);
-  const hover = m4.mul(m, m4.trans(0, -0.05, 0));
+  const hover = m4.trs(B.x, B.y, B.z, B.yaw, 0, B.bank, bossScale(B));
   r.drawMesh(pack.meshes[MESH.BOSS_CHAIR], { tex: pack.textures[TEX.BOSS_CHAIR], model: hover });
   const bob = B.chuckle * 0.05, cast = B.cast;
   const I = m4.ident();
@@ -2771,7 +2790,7 @@ export function drawBoss(r, pack, B, tick, tilt = .28) {
   const cheekR = m4.mul(head, m4.about(-0.86, 0.99, 0.42, m4.scale(puff)));
   const pawR = m4.about(0.65, 0.61, -0.23, m4.rotX(-cast * 1.4));
   const bones = [I, head, cheekL, cheekR, I, I, head, pawR];
-  r.drawMesh(pack.meshes[MESH.BOSS_HAMSTER], { tex: pack.textures[TEX.BOSS_HAMSTER], model: m4.mul(hover, m4.trans(0, 0.0, 0.05)), bones, tint: B.stun > 0 && (tick >> 2) & 1 ? [1.6, 1.6, 1.6] : null });
+  r.drawMesh(pack.meshes[MESH.BOSS_HAMSTER], { tex: pack.textures[TEX.BOSS_HAMSTER], model: hover, bones, tint: B.stun > 0 && (tick >> 2) & 1 ? [1.6, 1.6, 1.6] : null });
 }
 
 export function drawOrbs(r, pack, sim) {
