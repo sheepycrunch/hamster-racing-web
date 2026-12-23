@@ -1,8 +1,8 @@
 // Boot the controls first. Neither the engine module nor the pack gates sound check.
-import { parseHpk, TOTAL_ASSETS } from './hpk.js?v=2e0cc4da';
-import { initGuide, createSoundCheck } from './guide.js?v=2e0cc4da';
-import { bindTouchControls } from './mobile_controls.js?v=2e0cc4da';
-import { drawKey, layoutDeck } from './deck.js?v=2e0cc4da';
+import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=f79a6ef9';
+import { initGuide, createSoundCheck } from './guide.js?v=f79a6ef9';
+import { bindTouchControls } from './mobile_controls.js?v=f79a6ef9';
+import { drawKey, layoutDeck } from './deck.js?v=f79a6ef9';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen'), ctx2d = canvas.getContext('2d', { alpha: false });
@@ -15,8 +15,8 @@ const query = new URLSearchParams(location.search);
 
 // Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
 const repo = /^\/web\/(?:index\.html)?$/.test(location.pathname);
-const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=2e0cc4da');
-const EXPECTED_HPK_BYTES = 14720672; // Refreshed from the actual pack by build_web_site.py.
+const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=f79a6ef9');
+const EXPECTED_HPK_BYTES = 2547686; // Refreshed from the actual pack by build_web_site.py.
 
 async function readWithProgress(res, signal) {
   // Fetch exposes decoded chunks. Content-Length can describe compressed bytes
@@ -195,7 +195,8 @@ async function prepare(file) {
     if (signal.aborted) return;
     guide.loading(null);
     message = '올바른 HAMSTER.HPK 파일이 아닙니다.';
-    const pack = parseHpk(buf);
+    const pack = await unpackHpk(buf);
+    if (signal.aborted) return;
     if (pack.loaded !== TOTAL_ASSETS) throw new Error(pack.errors[0] || 'Incomplete HPAK');
     return pack;
   }
@@ -204,7 +205,7 @@ async function prepare(file) {
     // Observe both rejections immediately, even if the other request is slow.
     const [pack, { createGame }] = await Promise.all([
       readPack(),
-      import('./runtime.js?v=2e0cc4da').catch(error => {
+      import('./runtime.js?v=f79a6ef9').catch(error => {
         message = '게임 모듈을 불러오지 못했습니다.';
         picker = false;
         throw error;

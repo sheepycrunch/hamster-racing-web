@@ -1,19 +1,33 @@
 // Portable game_tick and raster_render_frame. Win32 presentation, input,
 // persistence and audio output stay in the browser host. No renderer readback
 // or native process is used by this module, including for headless captures.
-import { abi, engine, layout } from './engine_data.js?v=2e0cc4da';
-import { TOTAL_ASSETS } from './hpk.js?v=2e0cc4da';
+import * as engineData from './engine_data.js?v=f79a6ef9';
+import { TOTAL_ASSETS } from './hpk.js?v=f79a6ef9';
 
-export { abi };
-const { gs, fb, zb, heap } = layout;
+export const { abi } = engineData;
+const { gs, fb, zb, heap } = engineData.layout;
 const slots = [abi.GS_PTR_MESHES, abi.GS_PTR_TEXTURES, abi.GS_PTR_SFX];
 const count = abi.FB_WIDTH * abi.FB_HEIGHT;
 let modulePromise;
 
 export async function prepareCore() {
   if (!modulePromise) {
-    const bytes = Uint8Array.from(atob(engine), c => c.charCodeAt(0));
-    modulePromise = WebAssembly.compile(bytes);
+    if (engineData.engine) {
+      const bytes = Uint8Array.from(atob(engineData.engine), c => c.charCodeAt(0));
+      modulePromise = WebAssembly.compile(bytes);
+    } else if (engineData.engineUrl) {
+      const url = new URL(engineData.engineUrl, import.meta.url);
+      modulePromise = fetch(url).then(async res => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (WebAssembly.compileStreaming && /wasm/i.test(res.headers.get('content-type') || '')) {
+          return WebAssembly.compileStreaming(res);
+        }
+        return WebAssembly.compile(await res.arrayBuffer());
+      });
+    } else {
+      throw new Error('Missing Wasm engine payload');
+    }
+    modulePromise.catch(() => { modulePromise = null; });
   }
   const module = await modulePromise;
   return (pack, seed = () => Math.random() * 0x100000000) => {
