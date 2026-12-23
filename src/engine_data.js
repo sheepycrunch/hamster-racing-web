@@ -736,6 +736,7 @@ export const abi = {
   "GS_DEMO_GUARD": 12112,
   "GS_RIM_FOCUS": 12116,
   "GS_RIM_SWEAT_SEEN": 12120,
+  "GS_DIALOG_FX": 12124,
   "GS_BOSS_BEAT": 12128,
   "GS_BOSS_COUNTERS": 12132,
   "GS_CLAW_STRIKE": 12136,
@@ -748,4 +749,4 @@ export const abi = {
   "AEV_CURTAIN_SWAP": 1048576
 };
 export const engine = null;
-export const engineUrl = '../engine.wasm?v=f79a6ef9';
+export const engineUrl = '../engine.wasm?v=e81285dd';

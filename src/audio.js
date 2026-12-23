@@ -93,7 +93,7 @@ export class PcmMixer {
     v.priority = priority;
   }
 
-  loops({ state, slow, rpm, panic }) {
+  loops({ state, slow, rpm, panic, menu, fx }) {
     const [bearing, music] = this.voices;
     if (state === STATE.LEGEND || state === STATE.GRAB) {
       bearing.nextGain = music.nextGain = 0;
@@ -101,7 +101,13 @@ export class PcmMixer {
     }
     if (state === STATE.TITLE || state === STATE.SHOP) {
       bearing.nextGain = 0;
-      this.bind(music, state === STATE.SHOP ? SFX.BGM_SHOP : SFX.BGM_TITLE, Q16, 1248);
+      let gain = 1248;
+      if (state === STATE.SHOP && menu === SHOP_TALK) {
+        const bgm = (fx || 0) & 3;
+        if (bgm === 1) gain = 320;
+        else if (bgm === 2) gain = 0;
+      }
+      this.bind(music, state === STATE.SHOP ? SFX.BGM_SHOP : SFX.BGM_TITLE, Q16, gain);
       return;
     }
     slow = f32(slow);
@@ -141,6 +147,8 @@ export class PcmMixer {
     } else if (bit === TALK) {
       rate = SHOP_RATES[gs.pitch + 5];
       if (!rate || (gs.syllable >>> 0) >= SLICES) return;
+      const bgm = (gs.fx || 0) & 3;
+      if (bgm === 1 || bgm === 2) gain = 1792;
       const first = gs.syllable * STRIDE;
       this.bind(v, slot, rate, gain, CLERK, first, first + STRIDE);
     } else {
@@ -252,6 +260,7 @@ function readState(view, o) {
     done: u(o.GS_DIALOG_DONE), skip: u(o.GS_INPUT_EDGE) & (o.KEY_SPACE | o.KEY_CLICK),
     syllable: view.getInt32(o.GS_DIALOG_SYLLABLE, true),
     pitch: view.getInt32(o.GS_DIALOG_PITCH, true), laugh: u(o.GS_BOSS_LAUGH_T),
+    fx: o.GS_DIALOG_FX ? u(o.GS_DIALOG_FX) : 0,
   };
 }
 
