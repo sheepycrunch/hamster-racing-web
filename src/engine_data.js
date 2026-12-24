@@ -1,5 +1,5 @@
 // Packaged runtime metadata; Wasm binary is loaded from ../engine.wasm.
-export const layout = {"gs": 4096, "fb": 16384, "zb": 327680, "heap": 5242880};
+export const layout = {"gs": 4096, "fb": 16384, "zb": 327680, "heap": 5308416};
 export const abi = {
   "FB_WIDTH": 320,
   "FB_HEIGHT": 240,
@@ -679,15 +679,37 @@ export const abi = {
   "GS_STORY_SCENE": 8572,
   "STORY_ENDING": 9,
   "STORY_KIDNAP": 10,
-  "FILM_GRAB": 193,
-  "FILM_ESCAPE": 262,
-  "FILM_SQUEAK": 277,
-  "FILM_CUT_START": 342,
-  "FILM_SHOP_CUT": 348,
-  "FILM_LAND_TICK": 434,
-  "FILM_ARRIVE_SQUEAK": 444,
-  "FILM_LENGTH": 468,
-  "REUNION_LENGTH": 132,
+  "FILM_DIVE": 168,
+  "FILM_LAUGH": 220,
+  "FILM_CHALLENGE": 258,
+  "FILM_OPEN": 320,
+  "FILM_GRAB": 336,
+  "FILM_TAUNT": 370,
+  "FILM_JUMP": 388,
+  "FILM_MISS": 428,
+  "FILM_ESCAPE": 468,
+  "FILM_SQUEAK": 532,
+  "FILM_POCKET": 589,
+  "FILM_RUN": 610,
+  "FILM_CUT_START": 698,
+  "FILM_SHOP_CUT": 722,
+  "FILM_ENTRY": 770,
+  "FILM_LEAP": 839,
+  "FILM_LAND_TICK": 879,
+  "FILM_ARRIVE_SQUEAK": 914,
+  "FILM_LENGTH": 968,
+  "REUNION_DEFEAT": 24,
+  "REUNION_CUT": 76,
+  "REUNION_SHOP": 90,
+  "REUNION_LAND": 122,
+  "REUNION_NOSE": 184,
+  "REUNION_TAP": 266,
+  "REUNION_FETCH": 308,
+  "REUNION_SPLIT": 405,
+  "REUNION_PUSH": 450,
+  "REUNION_SHARE": 484,
+  "REUNION_BITE": 534,
+  "REUNION_LENGTH": 684,
   "GS_PTR_SFX": 8576,
   "GS_RIVAL_EXT": 8768,
   "GS_ENEMY_PROJS": 8960,
@@ -753,4 +775,4 @@ export const abi = {
   "AEV_CURTAIN_SWAP": 1048576
 };
 export const engine = null;
-export const engineUrl = '../engine.wasm?v=64bf6945';
+export const engineUrl = '../engine.wasm?v=00ebb46e';

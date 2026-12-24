@@ -10,7 +10,7 @@ export const AUDIO_RATE = 22050;
 const BLOCK = 512, Q16 = 65536, STRIDE = AUDIO_RATE / 5, SLICES = 14;
 const NPC = 9, CLERK = 10, REPLY = 11;
 const STATE = { PLAY: 1, OVER: 4, TITLE: 5, GRAB: 6, CLEAR: 7, LEGEND: 8, SHOP: 9, TUTORIAL: 10 };
-const SHOP_TALK = 2, REACT = 2, DIALOG_CUT = -2;
+const SHOP_TALK = 2, SHOP_FILM = 4, REACT = 2, DIALOG_CUT = -2;
 const SHOP_RATES = [49097, 52016, 55109, 58386, 61858, 65536, 69433, 73562, 77936, 82570, 87480, 92682];
 
 // In GS_AUDIO_EVENTS bit order. Each row is [HSFX slot, priority, Q12 gain, Q16 rate].
@@ -102,7 +102,7 @@ export class PcmMixer {
     if (state === STATE.TITLE || state === STATE.SHOP) {
       bearing.nextGain = 0;
       let gain = 1248;
-      if (state === STATE.SHOP && menu === SHOP_TALK) {
+      if (state === STATE.SHOP && (menu === SHOP_TALK || menu === SHOP_FILM)) {
         const bgm = (fx || 0) & 3;
         if (bgm === 1) gain = 320;
         else if (bgm === 2) gain = 0;
