@@ -147,7 +147,9 @@ export class PcmMixer {
     } else if (bit === TALK) {
       rate = SHOP_RATES[gs.pitch + 5];
       if (!rate || (gs.syllable >>> 0) >= SLICES) return;
-      const bgm = (gs.fx || 0) & 3;
+      const fx = gs.fx || 0;
+      if (fx & 0x80) rate = (rate * 3) >>> 2;
+      const bgm = fx & 3;
       if (bgm === 1 || bgm === 2) gain = 1792;
       const first = gs.syllable * STRIDE;
       this.bind(v, slot, rate, gain, CLERK, first, first + STRIDE);

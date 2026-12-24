@@ -682,7 +682,11 @@ export const abi = {
   "FILM_GRAB": 193,
   "FILM_ESCAPE": 262,
   "FILM_SQUEAK": 277,
-  "FILM_LENGTH": 385,
+  "FILM_CUT_START": 342,
+  "FILM_SHOP_CUT": 348,
+  "FILM_LAND_TICK": 434,
+  "FILM_ARRIVE_SQUEAK": 444,
+  "FILM_LENGTH": 468,
   "REUNION_LENGTH": 132,
   "GS_PTR_SFX": 8576,
   "GS_RIVAL_EXT": 8768,
@@ -749,4 +753,4 @@ export const abi = {
   "AEV_CURTAIN_SWAP": 1048576
 };
 export const engine = null;
-export const engineUrl = '../engine.wasm?v=d43607f0';
+export const engineUrl = '../engine.wasm?v=64bf6945';
