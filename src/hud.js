@@ -1,5 +1,5 @@
 // The host draws with the same 5 x 7 cells and six-pixel advance as hud_font.asm.
-import { HUD_FONT } from './font.js?v=e81285dd';
+import { HUD_FONT } from './font.js?v=d43607f0';
 
 export const INK = '#181020', DARK = '#0a0c14', NAVY = '#334459', EMPTY = '#344758';
 export const CREAM = '#fff4d1', ICE = '#8de4ff', GOLD = '#ffe066', CORAL = '#ff5a5a';
