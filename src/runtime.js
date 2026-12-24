@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=984cbc9e';
+import { abi as A, createCore } from './core.js?v=732bf6c1';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=984cbc9e';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=732bf6c1';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -11,6 +11,7 @@ const fields = Object.entries({
   coat: A.GS_EQUIP_COAT, costume: A.GS_EQUIP_COSTUME,
   skills: A.GS_OWNED_SKILLS, stage: A.GS_STAGE_ID,
   unlocked: A.GS_UNLOCKED_STAGES, tutDone: A.GS_TUT_COMPLETED,
+  bonusUnlocked: A.GS_BONUS_UNLOCKED, bonusBest: A.GS_BONUS_BEST,
   lang: A.GS_LANG, introSeen: A.GS_INTRO_SEEN,
 });
 
@@ -129,6 +130,7 @@ class Runtime {
     const dirty = g.u32(A.GS_SAVE_DIRTY);
     for (const [key, offset] of fields) this.save[key] = g.u32(offset);
     this.save.tutDone = !!this.save.tutDone;
+    this.save.bonusUnlocked = !!this.save.bonusUnlocked;
     this.save.introSeen = !!this.save.introSeen;
     if (g.u32(A.GS_STATE) === A.STATE_STAGE_CLEAR || g.u32(A.GS_STATE) === A.STATE_GAMEOVER) {
       this.save.best = Math.max(this.save.best, g.u32(A.GS_SCORE));
@@ -152,7 +154,7 @@ class Runtime {
     g.set(A.GS_AUDIO_EVENTS, 0);
     if (scene === 'tutorial') return g.api.game_start_tutorial();
     if (scene === 'boss') return g.api.game_start_boss();
-    if (/^stage[0-7]?$/.test(scene)) {
+    if (/^stage(?:[0-9]|1[0-5])?$/.test(scene)) {
       g.set(A.GS_TICK_COUNT, 1);
       g.set(A.GS_TUT_COMPLETED, 1);
       g.set(A.GS_STAGE_ID, Number(scene.slice(5)));

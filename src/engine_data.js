@@ -1,5 +1,5 @@
 // Packaged runtime metadata; Wasm binary is loaded from ../engine.wasm.
-export const layout = {"gs": 4096, "fb": 16384, "zb": 327680, "heap": 9306112};
+export const layout = {"gs": 4096, "fb": 16384, "zb": 327680, "heap": 10682368};
 export const abi = {
   "FB_WIDTH": 320,
   "FB_HEIGHT": 240,
@@ -338,7 +338,11 @@ export const abi = {
   "TEX_COSTUME_18": 73,
   "TEX_SHOP_REVEAL_FX": 74,
   "NUM_TEXTURES": 75,
-  "NUM_STAGE_MAPS": 8,
+  "NUM_STAGE_MAPS": 16,
+  "NUM_MAIN_STAGES": 15,
+  "BOSS_STAGE_ID": 14,
+  "BONUS_STAGE_ID": 15,
+  "BONUS_SEED_TICKS": 300,
   "SFX_BEARING_WHIRR": 0,
   "SFX_PAW_STEP": 1,
   "SFX_SQUEAK_CUTE": 2,
@@ -677,15 +681,14 @@ export const abi = {
   "GS_REVEAL_PREV_ID": 8564,
   "GS_UNLOCKED_STAGES": 8568,
   "GS_STORY_SCENE": 8572,
-  "STORY_ENDING": 9,
-  "STORY_INTRO": 10,
+  "STORY_ENDING": 16,
+  "STORY_INTRO": 17,
   "PHONE_START": 660,
   "FILM_LENGTH": 900,
   "REVEAL_LAUGH": 6,
-  "REVEAL_WAIT": 40,
   "REVEAL_TURN": 52,
   "REVEAL_IMPACT": 136,
-  "REVEAL_WORD": 156,
+  "REVEAL_WORD": 202,
   "DANCE_LENGTH": 576,
   "ENDING_START": 594,
   "ENDING_REPLY": 666,
@@ -751,10 +754,13 @@ export const abi = {
   "GS_CLAW_SPIN_BASE": 12140,
   "GS_CLAW_FROM": 12144,
   "GS_BOSS_EXIT_BLEND": 12156,
-  "GAMESTATE_SIZE": 12160,
+  "GS_BONUS_UNLOCKED": 12160,
+  "GS_BONUS_BEST": 12164,
+  "GS_BONUS_TICKS": 12168,
+  "GAMESTATE_SIZE": 12176,
   "AEV_SPRAY_PAINT": 262144,
   "AEV_DRILLY_RISER": 524288,
   "AEV_CURTAIN_SWAP": 1048576
 };
 export const engine = null;
-export const engineUrl = '../engine.wasm?v=984cbc9e';
+export const engineUrl = '../engine.wasm?v=732bf6c1';

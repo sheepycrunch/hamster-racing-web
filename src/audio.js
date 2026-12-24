@@ -1,6 +1,6 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { impact } from './reveal_impact.js?v=984cbc9e';
-import { tuning } from './tuning.js?v=984cbc9e';
+import { impact } from './reveal_impact.js?v=732bf6c1';
+import { tuning } from './tuning.js?v=732bf6c1';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
@@ -269,7 +269,7 @@ function readState(view, o) {
   return {
     events, state: u(o.GS_STATE), rpm: view.getFloat32(o.GS_AUDIO_RPM_NORM, true),
     slow: view.getFloat32(o.GS_SLOWMO_SCALE, true), panic: view.getFloat32(o.GS_PLR_PANIC, true),
-    dance: !!o.GS_FILM_TICK && u(o.GS_STORY_SCENE) === 9 && u(o.GS_FILM_TICK) < 576,
+    dance: !!o.GS_FILM_TICK && u(o.GS_STORY_SCENE) === o.STORY_ENDING && u(o.GS_FILM_TICK) < o.DANCE_LENGTH,
     menu: u(o.GS_SHOP_MENU), shot: u(o.GS_SHOP_CAM_SHOT), line: u(o.GS_SHOP_DIALOG_IDX),
     // Older packaged engines expose the edge alone. New ones retain DIALOG_CUT
     // across catch-up ticks even after the input edge has been released.

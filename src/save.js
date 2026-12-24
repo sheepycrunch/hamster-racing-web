@@ -1,6 +1,6 @@
-// v11 web saves store the common HDSV/HDS2 fields as JSON. Keep the
-// legacy score and stage selection. GS_BEST_TIME belongs to this session.
+// Keep v11's key. The survival record is a separate, integral 60 Hz count.
 export const SAVE_KEY = 'hamster_dumpster_save_v11';
+export const BOSS_STAGE = 14, BONUS_STAGE = 15;
 
 export function currentStorage() {
   try {
@@ -11,13 +11,16 @@ export function currentStorage() {
   } catch { return null; }
 }
 
-// main.asm:1014-1058. Legacy hats have two mutually exclusive top pieces.
+// Legacy hats have two mutually exclusive top pieces.
 export function loadSave(store) {
   let data;
   try { data = JSON.parse(store?.getItem(SAVE_KEY)) || {}; } catch { data = {}; }
   const uint = (x, max) => Number.isFinite(x) ? Math.max(0, Math.min(max, Math.trunc(x))) : 0;
+  const unlocked = uint(data.unlocked, BOSS_STAGE);
+  const bonusUnlocked = unlocked === BOSS_STAGE && (data.bonusUnlocked === true || data.bonusUnlocked === 1);
   const save = {
-    ...data, stage: uint(data.stage, 7), unlocked: uint(data.unlocked, 7),
+    ...data, stage: uint(data.stage, BONUS_STAGE), unlocked, bonusUnlocked,
+    bonusBest: bonusUnlocked ? uint(data.bonusBest, 0xffffffff) : 0,
     tutDone: data.tutDone === true || data.tutDone === 1,
     introSeen: data.introSeen === true || data.introSeen === 1,
     lang: data.lang === 1 ? 1 : 0,
