@@ -1,8 +1,8 @@
 // Boot the controls first. Neither the engine module nor the pack gates sound check.
-import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=732bf6c1';
-import { initGuide, createSoundCheck } from './guide.js?v=732bf6c1';
-import { bindTouchControls } from './mobile_controls.js?v=732bf6c1';
-import { drawKey, layoutDeck } from './deck.js?v=732bf6c1';
+import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=008515ad';
+import { initGuide, createSoundCheck } from './guide.js?v=008515ad';
+import { bindTouchControls } from './mobile_controls.js?v=008515ad';
+import { drawKey, layoutDeck } from './deck.js?v=008515ad';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen'), ctx2d = canvas.getContext('2d', { alpha: false });
@@ -15,7 +15,7 @@ const query = new URLSearchParams(location.search);
 
 // Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
 const repo = /^\/web\/(?:index\.html)?$/.test(location.pathname);
-const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=732bf6c1');
+const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=008515ad');
 const EXPECTED_HPK_BYTES = 2547686; // Refreshed from the actual pack by build_web_site.py.
 
 async function readWithProgress(res, signal) {
@@ -205,7 +205,7 @@ async function prepare(file) {
     // Observe both rejections immediately, even if the other request is slow.
     const [pack, { createGame }] = await Promise.all([
       readPack(),
-      import('./runtime.js?v=732bf6c1').catch(error => {
+      import('./runtime.js?v=008515ad').catch(error => {
         message = '게임 모듈을 불러오지 못했습니다.';
         picker = false;
         throw error;
