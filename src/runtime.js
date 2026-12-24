@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=a8abe161';
+import { abi as A, createCore } from './core.js?v=984cbc9e';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=a8abe161';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=984cbc9e';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -11,7 +11,7 @@ const fields = Object.entries({
   coat: A.GS_EQUIP_COAT, costume: A.GS_EQUIP_COSTUME,
   skills: A.GS_OWNED_SKILLS, stage: A.GS_STAGE_ID,
   unlocked: A.GS_UNLOCKED_STAGES, tutDone: A.GS_TUT_COMPLETED,
-  lang: A.GS_LANG, kidnapSeen: A.GS_KIDNAP_SEEN,
+  lang: A.GS_LANG, introSeen: A.GS_INTRO_SEEN,
 });
 
 // Track physical keys separately. Releasing Right while holding D must
@@ -77,8 +77,10 @@ export class Controls {
       if (this.sources.size) held |= A.KEY_ANY;
       if (this.activity) edge |= A.KEY_ANY;
     }
-    if (state !== A.STATE_SHOP || core.u32(A.GS_SHOP_MENU) !== A.SHOP_MENU_TALK) {
-      edge &= ~A.KEY_CLICK;
+    if (edge & A.KEY_CLICK) {
+      const menu = core.u32(A.GS_SHOP_MENU);
+      if (state !== A.STATE_SHOP || core.u32(A.GS_SHOP_TRANS_MODE) ||
+          (menu !== A.SHOP_MENU_TALK && menu !== A.SHOP_MENU_ROOT)) edge &= ~A.KEY_CLICK;
     }
     core.step(held, edge, rel);
     this.edge = this.rel = 0;
@@ -111,9 +113,7 @@ class Runtime {
   }
   get st() { return Math.round(60 * this.core.f32(A.GS_STATE_TIMER)); }
   stateName() {
-    const state = this.core.u32(A.GS_STATE);
-    if (state === A.STATE_PLAYING && this.core.u32(A.GS_BOSS_ACTIVE)) return 'boss';
-    return states[state];
+    return states[this.core.u32(A.GS_STATE)];
   }
 
   pumpAudio() {
@@ -129,7 +129,7 @@ class Runtime {
     const dirty = g.u32(A.GS_SAVE_DIRTY);
     for (const [key, offset] of fields) this.save[key] = g.u32(offset);
     this.save.tutDone = !!this.save.tutDone;
-    this.save.kidnapSeen = !!this.save.kidnapSeen;
+    this.save.introSeen = !!this.save.introSeen;
     if (g.u32(A.GS_STATE) === A.STATE_STAGE_CLEAR || g.u32(A.GS_STATE) === A.STATE_GAMEOVER) {
       this.save.best = Math.max(this.save.best, g.u32(A.GS_SCORE));
     }

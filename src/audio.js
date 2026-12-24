@@ -1,4 +1,6 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
+import { impact } from './reveal_impact.js?v=984cbc9e';
+import { tuning } from './tuning.js?v=984cbc9e';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
@@ -36,6 +38,8 @@ const EVENTS = [
   [SFX.SPRAY_PAINT,  7, 3000, Q16],
   [SFX.DRILLY_RISER, 7, 3000, Q16],
   [SFX.CURTAIN_SWAP, 7, 3000, Q16],
+  [255, 7, 3328, Q16], // embedded chair turn
+  [254, 7, 1920, Q16], // headphones
 ];
 const STEP = 1, SQUEAK = 2, NEAR = 1 << 5, TITLE = 1 << 8, LEGEND = 7 << 11;
 const TALK = 1 << 14, LAUGH = 1 << 16, THROW = 1 << 17;
@@ -63,7 +67,7 @@ export class PcmMixer {
 
   // bind_voice / bind_clip. A rejected shot must not disturb the voice it would steal.
   bind(v, slot, rate, gain, priority = 0, first = 0, end = 0, glide = 0) {
-    const s = this.sfx[slot];
+    const s = slot === 255 ? impact : slot === 254 ? tuning : this.sfx[slot];
     if (!s?.pcm?.length || (s.rate !== AUDIO_RATE && s.rate !== AUDIO_RATE * 2) ||
         Number(s.loop) !== (priority ? 0 : 1) || s.pcm.length < end ||
         (priority === CLERK && s.pcm.length !== STRIDE * SLICES)) {
@@ -93,7 +97,7 @@ export class PcmMixer {
     v.priority = priority;
   }
 
-  loops({ state, slow, rpm, panic, menu, fx }) {
+  loops({ state, slow, rpm, panic, menu, fx, dance }) {
     const [bearing, music] = this.voices;
     if (state === STATE.LEGEND || state === STATE.GRAB) {
       bearing.nextGain = music.nextGain = 0;
@@ -103,9 +107,13 @@ export class PcmMixer {
       bearing.nextGain = 0;
       let gain = 1248;
       if (state === STATE.SHOP && (menu === SHOP_TALK || menu === SHOP_FILM)) {
+        if (menu === SHOP_FILM && dance) {
+          this.bind(music, SFX.BGM_CLEAR, Q16, 1516);
+          return;
+        }
         const bgm = (fx || 0) & 3;
         if (bgm === 1) gain = 320;
-        else if (bgm === 2) gain = 0;
+        else if (bgm >= 2) gain = 0;
       }
       this.bind(music, state === STATE.SHOP ? SFX.BGM_SHOP : SFX.BGM_TITLE, Q16, gain);
       return;
@@ -167,6 +175,11 @@ export class PcmMixer {
     this.loops(gs);
     let bits = gs.events & MASK;
     if (gs.state === STATE.CLEAR) bits &= ~STEP;
+    if (gs.state !== STATE.SHOP) {
+      for (const v of this.voices) {
+        if (v.pcm === tuning.pcm || v.pcm === impact.pcm) v.nextGain = 0;
+      }
+    }
     if (bits & TITLE) bits &= ~LEGEND;
     let fade, keepReply = false;
     if (gs.state === STATE.SHOP && gs.menu === SHOP_TALK) {
@@ -256,6 +269,7 @@ function readState(view, o) {
   return {
     events, state: u(o.GS_STATE), rpm: view.getFloat32(o.GS_AUDIO_RPM_NORM, true),
     slow: view.getFloat32(o.GS_SLOWMO_SCALE, true), panic: view.getFloat32(o.GS_PLR_PANIC, true),
+    dance: !!o.GS_FILM_TICK && u(o.GS_STORY_SCENE) === 9 && u(o.GS_FILM_TICK) < 576,
     menu: u(o.GS_SHOP_MENU), shot: u(o.GS_SHOP_CAM_SHOT), line: u(o.GS_SHOP_DIALOG_IDX),
     // Older packaged engines expose the edge alone. New ones retain DIALOG_CUT
     // across catch-up ticks even after the input edge has been released.
