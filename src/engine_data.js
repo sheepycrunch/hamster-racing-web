@@ -763,4 +763,4 @@ export const abi = {
   "AEV_CURTAIN_SWAP": 1048576
 };
 export const engine = null;
-export const engineUrl = '../engine.wasm?v=55a4783b';
+export const engineUrl = '../engine.wasm?v=645d04c6';
