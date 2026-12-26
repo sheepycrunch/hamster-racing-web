@@ -23,6 +23,7 @@ export function loadSave(store) {
     bonusBest: bonusUnlocked ? uint(data.bonusBest, 0xffffffff) : 0,
     tutDone: data.tutDone === true || data.tutDone === 1,
     introSeen: data.introSeen === true || data.introSeen === 1,
+    epilogueSeen: data.epilogueSeen === true || data.epilogueSeen === 1,
     lang: data.lang === 1 ? 1 : 0,
     seeds: uint(data.seeds, 0xffffffff), best: uint(data.best, 0xffffffff),
     skills: data.skills & 0xfd, owned: data.owned & 7, equip: data.equip & data.owned & 7,

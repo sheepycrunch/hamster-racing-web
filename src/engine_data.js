@@ -1,5 +1,5 @@
 // Packaged runtime metadata; Wasm binary is loaded from ../engine.wasm.
-export const layout = {"gs": 2048, "fb": 16384, "zb": 327680, "heap": 14155776};
+export const layout = {"gs": 2048, "fb": 16384, "zb": 327680, "heap": 14221312};
 export const abi = {
   "FB_WIDTH": 320,
   "FB_HEIGHT": 240,
@@ -19,6 +19,7 @@ export const abi = {
   "STATE_LEGEND_INTRO": 8,
   "STATE_SHOP": 9,
   "STATE_TUTORIAL": 10,
+  "STATE_ARENA_TALK": 11,
   "LEG_LINE1": 0,
   "LEG_LINE2": 1,
   "LEG_LINE3": 2,
@@ -515,7 +516,7 @@ export const abi = {
   "GS_RUN_SEEDS": 6920,
   "GS_OWNED_HATS": 6924,
   "GS_EQUIP_HATS": 6928,
-  "GS_SHOP_CURSOR": 6932,
+  "GS_ENTRY_TALK": 6932,
   "GS_SAVE_DIRTY": 6936,
   "GS_LEGEND_PHASE": 6940,
   "GS_LEGEND_ALPHA": 6944,
@@ -784,7 +785,7 @@ export const abi = {
   "GS_CLAW_END": 12048,
   "GS_LANG": 12048,
   "GS_JOKE_LAST": 12052,
-  "GS_JOKE_RNG": 12056,
+  "GS_EPILOGUE_SEEN": 12056,
   "GS_INTRO_SEEN": 12060,
   "GS_FILM_TICK": 12064,
   "GS_STORY_LINE": 12068,
@@ -874,4 +875,4 @@ export const abi = {
   "AEV_CURTAIN_SWAP": 1048576
 };
 export const engine = null;
-export const engineUrl = '../engine.wasm?v=c9e54ff5';
+export const engineUrl = '../engine.wasm?v=fba31183';

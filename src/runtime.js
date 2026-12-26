@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=c9e54ff5';
+import { abi as A, createCore } from './core.js?v=fba31183';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=c9e54ff5';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=fba31183';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -12,7 +12,7 @@ const fields = Object.entries({
   skills: A.GS_OWNED_SKILLS, stage: A.GS_STAGE_ID,
   unlocked: A.GS_UNLOCKED_STAGES, tutDone: A.GS_TUT_COMPLETED,
   bonusUnlocked: A.GS_BONUS_UNLOCKED, bonusBest: A.GS_BONUS_BEST,
-  lang: A.GS_LANG, introSeen: A.GS_INTRO_SEEN,
+  lang: A.GS_LANG, introSeen: A.GS_INTRO_SEEN, epilogueSeen: A.GS_EPILOGUE_SEEN,
 });
 
 // Track physical keys separately. Releasing Right while holding D must
@@ -80,7 +80,7 @@ export class Controls {
     }
     if (edge & A.KEY_CLICK) {
       const menu = core.u32(A.GS_SHOP_MENU);
-      if (state !== A.STATE_SHOP || core.u32(A.GS_SHOP_TRANS_MODE) ||
+      if ((state !== A.STATE_SHOP && state !== A.STATE_ARENA_TALK) || core.u32(A.GS_SHOP_TRANS_MODE) ||
           (menu !== A.SHOP_MENU_TALK && menu !== A.SHOP_MENU_ROOT)) edge &= ~A.KEY_CLICK;
     }
     core.step(held, edge, rel);
@@ -94,7 +94,7 @@ export async function createGame(pack, audio, { storage, seed } = {}) {
   return new Runtime(await createCore(pack, seed), audio, storage);
 }
 
-const states = ['intro','playing','fail','fail','gameover','title','grab','clear','legend','shop','playing'];
+const states = ['intro','playing','fail','fail','gameover','title','grab','clear','legend','shop','playing','arena_talk'];
 
 class Runtime {
   constructor(core, audio, storage) {
@@ -135,6 +135,7 @@ class Runtime {
     this.save.tutDone = !!this.save.tutDone;
     this.save.bonusUnlocked = !!this.save.bonusUnlocked;
     this.save.introSeen = !!this.save.introSeen;
+    this.save.epilogueSeen = !!this.save.epilogueSeen;
     if (g.u32(A.GS_STATE) === A.STATE_STAGE_CLEAR || g.u32(A.GS_STATE) === A.STATE_GAMEOVER) {
       this.save.best = Math.max(this.save.best, g.u32(A.GS_SCORE));
     }

@@ -1,8 +1,8 @@
 // Portable game_tick and raster_render_frame. Win32 presentation, input,
 // persistence and audio output stay in the browser host. No renderer readback
 // or native process is used by this module, including for headless captures.
-import * as engineData from './engine_data.js?v=c9e54ff5';
-import { TOTAL_ASSETS } from './hpk.js?v=c9e54ff5';
+import * as engineData from './engine_data.js?v=fba31183';
+import { TOTAL_ASSETS } from './hpk.js?v=fba31183';
 
 export const { abi } = engineData;
 const { gs, fb, zb, heap } = engineData.layout;
@@ -74,7 +74,8 @@ class Core {
     this.state.set(snapshot);
     this.bindPointers();
     this.view.setBigUint64(abi.GS_DIALOG_TEXT, 0n, true);
-    if (this.u32(abi.GS_STATE) === abi.STATE_SHOP && this.u32(abi.GS_SHOP_MENU) === abi.SHOP_MENU_TALK) {
+    if ([abi.STATE_SHOP, abi.STATE_ARENA_TALK].includes(this.u32(abi.GS_STATE)) &&
+        this.u32(abi.GS_SHOP_MENU) === abi.SHOP_MENU_TALK) {
       this.api.story_bind();
       if (!this.u32(abi.GS_DIALOG_TEXT)) throw new Error('Invalid dialogue snapshot');
     }
