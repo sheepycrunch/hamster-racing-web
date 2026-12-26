@@ -1,8 +1,49 @@
 // The host draws with the same 5 x 7 cells and six-pixel advance as hud_font.asm.
-import { HUD_FONT } from './font.js?v=645d04c6';
+import { HUD_FONT } from './font.js?v=332f3e9e';
 
 export const INK = '#181020', DARK = '#0a0c14', NAVY = '#334459', EMPTY = '#344758';
 export const CREAM = '#fff4d1', ICE = '#8de4ff', GOLD = '#ffe066', CORAL = '#ff5a5a';
+
+// Software stage HUD. The time since damage is deliberately invisible.
+const HEART = [
+  '..111.111..',
+  '.133313331.',
+  '13423333321',
+  '14233333321',
+  '12333333221',
+  '.123333221.',
+  '..1233221..',
+  '...12221...',
+  '....121....',
+  '.....1.....',
+];
+const LIVE = [null, [16,15,27], [178,34,64], [255,78,69], [255,244,209]];
+const SPENT = [null, [16,15,27], [92,86,96], [57,53,71], [146,130,150]];
+
+export function hearts(r, hp) {
+  for (let i = 0; i < 2; i++) {
+    const palette = i < hp ? LIVE : SPENT;
+    HEART.forEach((row, y) => {
+      for (let x = 0; x < row.length; x++) {
+        if (row[x] !== '.') r.rect(46 + i*14 + x, 7 + y, 1, 1, palette[row[x]]);
+      }
+    });
+  }
+}
+
+export function bossChunks(r, b, colors, label) {
+  for (let n = 1; n <= 3; n++) {
+    const x = 11 + (n-1)*32;
+    r.rect(x, 25, 31, 6, colors.INK);
+    r.rect(x+1, 26, 29, 4, [69,55,75]);
+    if (n > b.hp) continue;
+    const w = n === b.hp ? Math.floor(29 * b.phaseHp / b.phaseCap) : 29;
+    const open = n === b.hp && b.groggyT;
+    if (w) r.rect(x+1, 26, w, 4, open ? (b.hitCd >= 7 ? colors.CREAM : colors.GOLD) : colors.CORAL);
+  }
+  if (b.groggyT) label(r, 'GROGGY! STOMP!', 11, 34, colors.GOLD);
+  else if (b.open) label(r, 'COUNTER!', 11, 34, colors.ICE);
+}
 
 export function rect(ctx, x, y, w, h, color) {
   ctx.fillStyle = color;

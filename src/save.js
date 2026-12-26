@@ -28,7 +28,7 @@ export function loadSave(store) {
     skills: data.skills & 0xfd, owned: data.owned & 7, equip: data.equip & data.owned & 7,
   };
   if ((save.equip & 3) === 3) save.equip &= ~2;
-  for (const [key, max] of [['coat', 16], ['costume', 18]]) {
+  for (const [key, max] of [['coat', 16], ['costume', 10]]) {
     const id = save[key];
     const mask = save[key+'s'] = (save[key+'s'] & ((2 << max)-1)) | 1;
     if (!Number.isInteger(id) || id < 0 || id > max || !(mask & (1 << id))) save[key] = 0;
