@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=ab13002d';
+import { abi as A, createCore } from './core.js?v=c9e54ff5';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=ab13002d';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=c9e54ff5';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -119,7 +119,10 @@ class Runtime {
 
   pumpAudio() {
     if (this.audio) this.audio.tickState(this.core.view, A);
-    else this.core.set(A.GS_AUDIO_EVENTS, 0);
+    else {
+      this.core.set(A.GS_AUDIO_EVENTS, 0);
+      this.core.set(A.GS_BOSS_SFX_COUNT, 0);
+    }
   }
 
   tick({ deferAudio = false } = {}) {

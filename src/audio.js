@@ -1,6 +1,8 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { impact } from './reveal_impact.js?v=ab13002d';
-import { tuning } from './tuning.js?v=ab13002d';
+import { bossAudio } from './engine_data.js?v=c9e54ff5';
+import { parseSfx } from './hpk.js?v=c9e54ff5';
+import { impact } from './reveal_impact.js?v=c9e54ff5';
+import { tuning } from './tuning.js?v=c9e54ff5';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
@@ -46,6 +48,23 @@ const TALK = 1 << 14, LAUGH = 1 << 16, THROW = 1 << 17;
 const MASK = (1 << EVENTS.length) - 1;
 const f32 = Math.fround;
 
+// v36_boss_events.inc followed by v36_boss_sfx_data.inc, assembled flat.
+// The ten IDs form a FIFO, independent of the HPAK slots and event bits.
+const bossCues = (() => {
+  const raw = Uint8Array.from(atob(bossAudio), c => c.charCodeAt(0));
+  const view = new DataView(raw.buffer), table = 10 * 8;
+  return Array.from({ length: 10 }, (_, i) => {
+    const p = i * 8, off = table + view.getUint32(table + i * 4, true);
+    const sound = parseSfx(raw.buffer, off, 16 + 2 * view.getUint32(off + 8, true));
+    if (view.getUint8(p) !== 240 + i || sound.loop) throw new Error('Bad boss cue ' + i);
+    return [sound, view.getUint8(p + 1), view.getUint16(p + 2, true), view.getUint32(p + 4, true)];
+  });
+})();
+
+// The reference Game adapter uses the same reserved IDs and Q12 gains.
+export const BOSS_CUE_BASE = 240;
+export const bossGain = id => bossCues[id][2] / 4096;
+
 // CVTSS2SI uses nearest-even. The short-block ramp below uses truncation instead.
 function roundEven(x) {
   const i = Math.floor(x);
@@ -67,7 +86,7 @@ export class PcmMixer {
 
   // bind_voice / bind_clip. A rejected shot must not disturb the voice it would steal.
   bind(v, slot, rate, gain, priority = 0, first = 0, end = 0, glide = 0) {
-    const s = slot === 255 ? impact : slot === 254 ? tuning : this.sfx[slot];
+    const s = typeof slot === 'object' ? slot : slot === 255 ? impact : slot === 254 ? tuning : this.sfx[slot];
     if (!s?.pcm?.length || (s.rate !== AUDIO_RATE && s.rate !== AUDIO_RATE * 2) ||
         Number(s.loop) !== (priority ? 0 : 1) || s.pcm.length < end ||
         (priority === CLERK && s.pcm.length !== STRIDE * SLICES)) {
@@ -130,8 +149,8 @@ export class PcmMixer {
     }
   }
 
-  trigger(bit, gs) {
-    let [slot, priority, gain, rate] = EVENTS[31 - Math.clz32(bit)];
+  trigger(bit, gs, cue = null) {
+    let [slot, priority, gain, rate] = cue ?? EVENTS[31 - Math.clz32(bit)];
     if (bit === SQUEAK && gs.state === STATE.SHOP && gs.menu === SHOP_TALK) {
       priority = REPLY;
       rate = gs.line === 5 ? 73562 : Q16;
@@ -198,6 +217,9 @@ export class PcmMixer {
       }
     }
     for (; bits; bits &= bits - 1) this.trigger(bits & -bits, gs);
+    if (gs.cues) for (const id of gs.cues) {
+      if (id < bossCues.length) this.trigger(0, gs, bossCues[id]);
+    }
   }
 
   mixVoice(v, count, factor) {
@@ -266,8 +288,11 @@ function readState(view, o) {
     events = u(o.GS_AUDIO_EVENTS);
     view.setUint32(o.GS_AUDIO_EVENTS, 0, true);
   }
+  const count = o.GS_BOSS_SFX_COUNT && Math.min(u(o.GS_BOSS_SFX_COUNT), o.MAX_BOSS_SFX);
+  const cues = count ? new Uint8Array(view.buffer, view.byteOffset + o.GS_BOSS_SFX_IDS, count) : null;
+  if (count) view.setUint32(o.GS_BOSS_SFX_COUNT, 0, true);
   return {
-    events, state: u(o.GS_STATE), rpm: view.getFloat32(o.GS_AUDIO_RPM_NORM, true),
+    cues, events, state: u(o.GS_STATE), rpm: view.getFloat32(o.GS_AUDIO_RPM_NORM, true),
     slow: view.getFloat32(o.GS_SLOWMO_SCALE, true), panic: view.getFloat32(o.GS_PLR_PANIC, true),
     dance: !!o.GS_FILM_TICK && u(o.GS_STORY_SCENE) === o.STORY_ENDING && u(o.GS_FILM_TICK) < o.DANCE_LENGTH,
     menu: u(o.GS_SHOP_MENU), shot: u(o.GS_SHOP_CAM_SHOT), line: u(o.GS_SHOP_DIALOG_IDX),
@@ -555,6 +580,10 @@ export class AudioEngine {
   // the old approximate gains, jitter and wall-clock minGap would double up here.
   play(slot, { gain, rate = 1 } = {}) {
     const gs = this.legacy;
+    if (slot >= BOSS_CUE_BASE && slot < BOSS_CUE_BASE + bossCues.length) {
+      (gs.cues ??= []).push(slot - BOSS_CUE_BASE);
+      return;
+    }
     if (slot === SFX.SQUEAK && gain === 1510 / 4096) {
       gs.menu = SHOP_TALK;
       gs.shot = REACT;
@@ -621,6 +650,7 @@ export class AudioEngine {
     }
     const blocks = this.pump(gs);
     gs.events = 0;
+    if (gs.cues) gs.cues.length = 0;
     return blocks;
   }
 }
