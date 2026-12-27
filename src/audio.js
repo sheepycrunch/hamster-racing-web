@@ -1,8 +1,8 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { bossAudio } from './engine_data.js?v=49fad649';
-import { parseSfx } from './hpk.js?v=49fad649';
-import { impact } from './reveal_impact.js?v=49fad649';
-import { tuning } from './tuning.js?v=49fad649';
+import { bossAudio } from './engine_data.js?v=0e3d02eb';
+import { parseSfx } from './hpk.js?v=0e3d02eb';
+import { impact } from './reveal_impact.js?v=0e3d02eb';
+import { tuning } from './tuning.js?v=0e3d02eb';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
@@ -17,7 +17,7 @@ const BLOCK = 512, Q16 = 65536, STRIDE = AUDIO_RATE / 5, SLICES = 14;
 const NPC = 9, CLERK = 10, REPLY = 11;
 const STATE = { PLAY: 1, OVER: 4, TITLE: 5, GRAB: 6, CLEAR: 7, LEGEND: 8, SHOP: 9, TUTORIAL: 10, ARENA_TALK: 11, MAP: 12 };
 const dialogueState = state => state === STATE.SHOP || state === STATE.ARENA_TALK;
-const SHOP_TALK = 2, SHOP_FILM = 4, REACT = 2, DIALOG_CUT = -2;
+const SHOP_TALK = 2, SHOP_FILM = 4, SHOP_BRANCH = 6, SHOP_JUMP = 7, REACT = 2, DIALOG_CUT = -2;
 const SHOP_RATES = [49097, 52016, 55109, 58386, 61858, 65536, 69433, 73562, 77936, 82570, 87480, 92682];
 
 // In GS_AUDIO_EVENTS bit order. Each row is [HSFX slot, priority, Q12 gain, Q16 rate].
@@ -120,7 +120,9 @@ export class PcmMixer {
   }
 
   loops({ state, slow, rpm, panic, menu, fx, dance, victory, campaign, sparring }) {
-    this.campaignMix = !!(campaign || sparring);
+    // The previous impact may still be ringing when TALK reopens.
+    const counter = state === STATE.SHOP && (menu === SHOP_BRANCH || menu === SHOP_JUMP);
+    this.campaignMix = !!(campaign || sparring || counter);
     const [bearing, music] = this.voices;
     if (state === STATE.LEGEND || state === STATE.GRAB) {
       bearing.nextGain = music.nextGain = 0;

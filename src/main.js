@@ -1,9 +1,9 @@
 // Boot the controls first. Neither the engine module nor the pack gates sound check.
-import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=49fad649';
-import { initGuide, createSoundCheck } from './guide.js?v=49fad649';
-import { bindTouchControls } from './mobile_controls.js?v=49fad649';
-import { drawKey, layoutDeck, syncPractice } from './deck.js?v=49fad649';
-import { createPresenter } from './presenter.js?v=49fad649';
+import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=0e3d02eb';
+import { initGuide, createSoundCheck } from './guide.js?v=0e3d02eb';
+import { bindTouchControls } from './mobile_controls.js?v=0e3d02eb';
+import { drawKey, layoutDeck, syncPractice } from './deck.js?v=0e3d02eb';
+import { createPresenter } from './presenter.js?v=0e3d02eb';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen');
@@ -15,7 +15,7 @@ const query = new URLSearchParams(location.search);
 
 // Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
 const repo = /^\/web\/(?:index\.html)?$/.test(location.pathname);
-const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=49fad649');
+const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=0e3d02eb');
 const EXPECTED_HPK_BYTES = 13498083; // Refreshed from the actual pack by build_web_site.py.
 
 async function readWithProgress(res, signal) {
@@ -125,9 +125,10 @@ function wireInput(game) {
     if (key === 'ESC') {
       if (e.repeat) return;
       if (!$('volumePanel').hidden) { closeVolume(); return; }
-      // Let the command viewer receive its advertised close key. Keep
-      // browser-owned Escape from also quitting a race or leaving the shop.
-      if (fullscreen() && !game.inCommandDemo && game.state !== 'map' && !game.sparring) { toggleFullscreen(); return; }
+      // Let shop submenus and the jump handle Back, while protecting a
+      // running race or the shop root from a browser fullscreen exit.
+      const back = game.inCommandDemo || game.inTalkBranch || game.inPracticeJump || game.state === 'map' || game.sparring;
+      if (fullscreen() && !back) { toggleFullscreen(); return; }
     } else if (key === 'SPACE' && e.target.dataset.key) {
       key = e.target.dataset.key;
     } else if (e.target.closest('button, input')) {
@@ -215,7 +216,7 @@ async function prepare(file) {
     // Observe both rejections immediately, even if the other request is slow.
     const [pack, { createGame }] = await Promise.all([
       readPack(),
-      import('./runtime.js?v=49fad649').catch(error => {
+      import('./runtime.js?v=0e3d02eb').catch(error => {
         message = '게임 모듈을 불러오지 못했습니다.';
         picker = false;
         throw error;

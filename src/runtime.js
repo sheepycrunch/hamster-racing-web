@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=49fad649';
+import { abi as A, createCore } from './core.js?v=0e3d02eb';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=49fad649';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=0e3d02eb';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -108,7 +108,7 @@ export class Controls {
     if (edge & A.KEY_CLICK) {
       const menu = core.u32(A.GS_SHOP_MENU);
       const speech = (state === A.STATE_SHOP || state === A.STATE_ARENA_TALK) &&
-        (menu === A.SHOP_MENU_TALK || menu === A.SHOP_MENU_ROOT || core.u32(A.GS_YT_HOLD));
+        (menu === A.SHOP_MENU_TALK || menu === A.SHOP_MENU_ROOT || menu === A.SHOP_MENU_BRANCH || core.u32(A.GS_YT_HOLD));
       const pointable = this.point && (state === A.STATE_TITLE || practice);
       if (core.u32(A.GS_SHOP_TRANS_MODE) || (!speech && state !== A.STATE_MAP && !pointable)) edge &= ~A.KEY_CLICK;
       else core.set(A.GS_POINTER, this.point);
@@ -155,6 +155,12 @@ class Runtime {
   }
   get inCommandDemo() {
     return this.core.u32(A.GS_STATE) === A.STATE_SHOP && this.core.u32(A.GS_SHOP_MENU) === A.SHOP_MENU_DEMO;
+  }
+  get inTalkBranch() {
+    return this.core.u32(A.GS_STATE) === A.STATE_SHOP && this.core.u32(A.GS_SHOP_MENU) === A.SHOP_MENU_BRANCH;
+  }
+  get inPracticeJump() {
+    return this.core.u32(A.GS_STATE) === A.STATE_SHOP && this.core.u32(A.GS_SHOP_MENU) === A.SHOP_MENU_JUMP;
   }
   get st() { return Math.round(60 * this.core.f32(A.GS_STATE_TIMER)); }
   stateName() {
@@ -233,7 +239,7 @@ class Runtime {
       g.step(A.KEY_SPACE, A.KEY_SPACE);
       return g.step();
     }
-    const cur = { shop: 0, talk: 0, customize: 1, upgrade: 2, spar: 4 }[scene];
+    const cur = { shop: 0, branch: 0, talk: 0, advice: 0, customize: 1, upgrade: 2, spar: 0 }[scene];
     if (cur === undefined) return;
     g.step(A.KEY_C, A.KEY_C);
     for (let i = 0; i < 33; ++i) g.step();
@@ -241,6 +247,12 @@ class Runtime {
       g.set(A.GS_SHOP_ROOT_CUR, cur);
       g.step(A.KEY_SPACE);
       g.step();
+      if (this.inTalkBranch && scene !== 'branch') {
+        g.set(A.GS_SHOP_BRANCH_CUR, { talk: 0, advice: 1, spar: 2 }[scene]);
+        g.step(A.KEY_SPACE);
+        if (scene === 'spar') for (let i = 0; i < A.SHOP_JUMP_TICKS; ++i) g.step();
+        else g.step();
+      }
     }
   }
 }

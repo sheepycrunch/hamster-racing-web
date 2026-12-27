@@ -1,5 +1,5 @@
 // Packaged runtime metadata; Wasm binary is loaded from ../engine.wasm.
-export const layout = {"gs": 2048, "fb": 16384, "zb": 327680, "heap": 20119552};
+export const layout = {"gs": 2048, "fb": 16384, "zb": 327680, "heap": 20447232};
 export const abi = {
   "FB_WIDTH": 320,
   "FB_HEIGHT": 240,
@@ -719,6 +719,10 @@ export const abi = {
   "SHOP_MENU_UPGRADE": 3,
   "SHOP_MENU_FILM": 4,
   "SHOP_MENU_DEMO": 5,
+  "SHOP_MENU_BRANCH": 6,
+  "SHOP_MENU_JUMP": 7,
+  "SHOP_COIL_TICKS": 8,
+  "SHOP_JUMP_TICKS": 60,
   "RIM_TICKS": 180,
   "RIM_FOCUS_TICKS": 90,
   "DEMO_TICKS": 180,
@@ -910,6 +914,7 @@ export const abi = {
   "GS_BONUS_UNLOCKED": 12160,
   "GS_BONUS_BEST": 12164,
   "GS_BONUS_TICKS": 12168,
+  "GS_SHOP_BRANCH_CUR": 12172,
   "GS_RIVALS": 12176,
   "GS_RIVAL_EXT": 12752,
   "GS_MUZZLES": 13040,
@@ -3938,4 +3943,4 @@ DgAOAA0ADQANAAwACwAKAAgABgAGAAcACgALAAkABgAEAAQABAAGAAgACQAIAAYABQAFAAQAAgABAAIA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 `;
 export const engine = null;
-export const engineUrl = '../engine.wasm?v=49fad649';
+export const engineUrl = '../engine.wasm?v=0e3d02eb';

@@ -1,4 +1,4 @@
-import { text, rect, backplate, percent, gauge, DARK, NAVY, INK, GOLD, ICE, CREAM } from './hud.js?v=49fad649';
+import { text, rect, backplate, percent, gauge, DARK, NAVY, INK, GOLD, ICE, CREAM } from './hud.js?v=0e3d02eb';
 
 const $ = id => document.getElementById(id);
 const key = name => document.querySelector('[data-key="' + name + '"]');
@@ -122,7 +122,7 @@ function positionVolume(x, y, width, row, inline) {
   move($('mute'), inline ? bar + 4 : Math.floor((width - mute) / 2), inline ? 0 : row + 4, mute, row);
 }
 
-// Reserve a full row only in the back room. Keep it clear of the volume panel,
+// Reserve a full row only during practice. Keep it clear of the volume panel,
 // even when rotating a phone while moving.
 export function syncPractice(state) {
   const panel = $('sparControls');
