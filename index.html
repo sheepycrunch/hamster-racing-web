@@ -8,12 +8,12 @@
   <meta property="og:title" content="THE HAMSTER DUMPSTER">
   <meta property="og:image" content="./preview.png">
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="styles.css?v=09c4065f">
-  <link rel="modulepreload" href="src/run_tile.js?v=09c4065f">
-  <link rel="modulepreload" href="src/guide.js?v=09c4065f">
-  <link rel="modulepreload" href="src/audio.js?v=09c4065f">
-  <link rel="modulepreload" href="src/font.js?v=09c4065f">
-  <link rel="modulepreload" id="entry" href="src/main.js?v=09c4065f">
+  <link rel="stylesheet" href="styles.css?v=c1e53165">
+  <link rel="modulepreload" href="src/run_tile.js?v=c1e53165">
+  <link rel="modulepreload" href="src/guide.js?v=c1e53165">
+  <link rel="modulepreload" href="src/audio.js?v=c1e53165">
+  <link rel="modulepreload" href="src/font.js?v=c1e53165">
+  <link rel="modulepreload" id="entry" href="src/main.js?v=c1e53165">
   <script type="module">
     // A missing export can prevent main.js from executing at all.
     import(document.getElementById('entry').href).catch(error => {
@@ -64,6 +64,15 @@
         <button type="button" data-key="ESC">BACK</button>
         <button type="button" data-key="C">SHOP</button>
         <button type="button" data-key="R">RETRY</button>
+        <div id="sparControls" hidden>
+          <button type="button" data-key="1" aria-label="1 Elder">1</button>
+          <button type="button" data-key="2" aria-label="2 Boxer">2</button>
+          <button type="button" data-key="3" aria-label="3 Jump rope">3</button>
+          <button type="button" data-key="4" aria-label="4 Scooter">4</button>
+          <button type="button" data-key="5" aria-label="5 Skater">5</button>
+          <button type="button" data-key="Q" aria-label="Three opponents">X1</button>
+          <button type="button" data-key="I" aria-label="Invincibility">GUARD</button>
+        </div>
         <div data-pad role="group" aria-label="이동 패드. D를 길게 눌러 가속, 두 번 눌러 대시">
           <span data-dir="W">W</span>
           <span data-dir="A">A</span>

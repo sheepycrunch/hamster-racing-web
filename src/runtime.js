@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=09c4065f';
+import { abi as A, createCore } from './core.js?v=c1e53165';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=09c4065f';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=c1e53165';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -17,11 +17,14 @@ const fields = Object.entries({
 
 // Track physical keys separately. Releasing Right while holding D must
 // neither release D nor arm another double tap (main.asm:98-118, 623-658).
+const practiceKey = k => /^[1-5QI]$/.test(k);
+
 export class Controls {
   constructor() {
     this.sources = new Map();
     this.padPresses = [];
     this.held = this.edge = this.rel = 0;
+    this.pick = this.point = 0;
     this.activity = false;
   }
 
@@ -36,23 +39,40 @@ export class Controls {
   down(k, source = k, fromPad = false) {
     // main.js forwards the physical code even for keys outside its control map.
     if (source === 'KeyL') k = 'L';
+    if (source === 'KeyQ' || source === 'KeyI') k = source[3];
+    if (/^(Digit|Numpad)[1-5]$/.test(source)) k = source.at(-1);
     if (!this.sources.has(source)) {
       const bit = A['KEY_' + k];
-      if (fromPad && !(this.held & bit)) this.padPresses.push(bit);
+      if (/^[1-5]$/.test(k)) this.pick = +k;
+      if (fromPad && bit && !(this.held & bit)) this.padPresses.push(bit);
       this.sources.set(source, k);
-      this.activity = true;
+      if (!practiceKey(k)) this.activity = true;
       this.fold();
     }
   }
 
   up(source) { this.sources.delete(source); this.fold(); }
-  clear() { this.sources.clear(); this.padPresses.length = 0; this.fold(); }
-  click() { this.edge |= A.KEY_CLICK; }
+  clear() {
+    this.sources.clear();
+    this.pick = this.point = this.edge = this.padPresses.length = 0;
+    this.activity = false;
+    this.fold();
+  }
+  click(x, y) {
+    this.point = 0;
+    if (x !== undefined) {
+      if (!(x >= 0 && y >= 0 && x < A.FB_WIDTH && y < A.FB_HEIGHT)) return;
+      this.point = 1 + Math.floor(x) + (Math.floor(y) << 16);
+    }
+    this.edge |= A.KEY_CLICK;
+  }
   any() { this.activity = true; }
 
   setHeld(keys) {
     this.padPresses.length = 0;
-    this.sources = new Map(Array.from(keys, k => [k, k]));
+    const next = new Map(Array.from(keys, k => [k, k]));
+    for (const key of next.keys()) if (/^[1-5]$/.test(key) && !this.sources.has(key)) this.pick = +key;
+    this.sources = next;
     this.fold();
   }
 
@@ -75,14 +95,25 @@ export class Controls {
       if (!(held & press)) rel |= press;
     }
     if (state === A.STATE_TITLE) {
-      if (this.sources.size) held |= A.KEY_ANY;
+      for (const k of this.sources.values()) if (!practiceKey(k)) { held |= A.KEY_ANY; break; }
       if (this.activity) edge |= A.KEY_ANY;
     }
+    const practice = core.u32(A.GS_SPARRING);
+    if (!practice) {
+      const normal = ~(A.KEY_Q | A.KEY_I);
+      held &= normal;
+      edge &= normal;
+      rel &= normal;
+    } else if (this.pick) core.set(A.GS_SPAR_PICK, this.pick);
     if (edge & A.KEY_CLICK) {
       const menu = core.u32(A.GS_SHOP_MENU);
-      if ((state !== A.STATE_SHOP && state !== A.STATE_ARENA_TALK) || core.u32(A.GS_SHOP_TRANS_MODE) ||
-          (menu !== A.SHOP_MENU_TALK && menu !== A.SHOP_MENU_ROOT)) edge &= ~A.KEY_CLICK;
+      const speech = (state === A.STATE_SHOP || state === A.STATE_ARENA_TALK) &&
+        (menu === A.SHOP_MENU_TALK || menu === A.SHOP_MENU_ROOT || core.u32(A.GS_YT_HOLD));
+      const pointable = this.point && (state === A.STATE_TITLE || practice);
+      if (core.u32(A.GS_SHOP_TRANS_MODE) || (!speech && state !== A.STATE_MAP && !pointable)) edge &= ~A.KEY_CLICK;
+      else core.set(A.GS_POINTER, this.point);
     }
+    this.pick = this.point = 0;
     core.step(held, edge, rel);
     this.edge = this.rel = 0;
     this.activity = false;
@@ -94,7 +125,7 @@ export async function createGame(pack, audio, { storage, seed } = {}) {
   return new Runtime(await createCore(pack, seed), audio, storage);
 }
 
-const states = ['intro','playing','fail','fail','gameover','title','grab','clear','legend','shop','playing','arena_talk'];
+const states = ['intro','playing','fail','fail','gameover','title','grab','clear','legend','shop','playing','arena_talk','map'];
 
 class Runtime {
   constructor(core, audio, storage) {
@@ -104,11 +135,24 @@ class Runtime {
     this.audio = audio;
     this.storage = storage;
     this.save = loadSave(storage);
+    this.applySave();
+  }
+
+  applySave() {
+    const { core } = this;
     for (const [key, offset] of fields) core.set(offset, this.save[key]);
+    core.set(A.GS_STAGE_CLEARS, this.save.clears | (this.save.sparTip ? A.SPAR_TIP_SEEN : 0) |
+      (this.save.endingSeen ? A.BASE_ENDING_SEEN : 0));
   }
 
   get state() { return this.stateName(); }
   get ticks() { return this.core.u32(A.GS_TICK_COUNT); }
+  get sparring() {
+    const g = this.core;
+    return g.u32(A.GS_SPARRING) ? {
+      preset: g.u32(A.GS_SPAR_PRESET), count: g.u32(A.GS_SPAR_COUNT), guard: !!g.u32(A.GS_SPAR_GUARD),
+    } : null;
+  }
   get inCommandDemo() {
     return this.core.u32(A.GS_STATE) === A.STATE_SHOP && this.core.u32(A.GS_SHOP_MENU) === A.SHOP_MENU_DEMO;
   }
@@ -132,6 +176,11 @@ class Runtime {
     this.input.sample(g);
     const dirty = g.u32(A.GS_SAVE_DIRTY);
     for (const [key, offset] of fields) this.save[key] = g.u32(offset);
+    if (g.u32(A.GS_SPARRING)) this.save.stage = g.u32(A.GS_SPAR_STAGE_SAVE);
+    const progress = g.u32(A.GS_STAGE_CLEARS);
+    this.save.clears = progress & A.CLEAR_MASK;
+    this.save.sparTip = !!(progress & A.SPAR_TIP_SEEN);
+    this.save.endingSeen = !!(progress & A.BASE_ENDING_SEEN);
     this.save.tutDone = !!this.save.tutDone;
     this.save.bonusUnlocked = !!this.save.bonusUnlocked;
     this.save.introSeen = !!this.save.introSeen;
@@ -154,8 +203,20 @@ class Runtime {
     // Reuse real transitions and their camera initialization, also for CLI previews.
     const g = this.core;
     this.storage = null;
-    if (scene === 'legend') return;
+    if (scene === 'legend' && this.state === 'legend') return;
+    this.input.clear();
+    if (g.u32(A.GS_SPARRING)) g.step(A.KEY_ESC, A.KEY_ESC);
+    if (scene === 'legend') {
+      g.set(A.GS_TICK_COUNT, 0);
+      g.api.game_init();
+      this.applySave();
+      return;
+    }
     g.set(A.GS_AUDIO_EVENTS, 0);
+    g.set(A.GS_YT_HOLD, 0);
+    g.set(A.GS_SHOP_TRANS_MODE, 0);
+    g.set(A.GS_CAMPAIGN, 0);
+    g.set(A.GS_BOSS_ACTIVE, 0);
     if (scene === 'tutorial') return g.api.game_start_tutorial();
     if (scene === 'boss') return g.api.game_start_boss();
     if (/^stage(?:[0-9]|1[0-5])?$/.test(scene)) {
@@ -165,9 +226,15 @@ class Runtime {
       return g.api.game_init();
     }
     g.api.begin_title();
-    const cur = { shop: 0, talk: 0, customize: 1, upgrade: 2 }[scene];
+    if (scene === 'map' || scene === 'youtube') {
+      g.set(A.GS_INTRO_SEEN, 1);
+      g.set(A.GS_TUT_COMPLETED, Number(scene === 'map'));
+      g.step(A.KEY_SPACE, A.KEY_SPACE);
+      return g.step();
+    }
+    const cur = { shop: 0, talk: 0, customize: 1, upgrade: 2, spar: 4 }[scene];
     if (cur === undefined) return;
-    g.step(A.KEY_C);
+    g.step(A.KEY_C, A.KEY_C);
     for (let i = 0; i < 33; ++i) g.step();
     if (scene !== 'shop') {
       g.set(A.GS_SHOP_ROOT_CUR, cur);

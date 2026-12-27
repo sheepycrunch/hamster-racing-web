@@ -16,14 +16,22 @@ export function loadSave(store) {
   let data;
   try { data = JSON.parse(store?.getItem(SAVE_KEY)) || {}; } catch { data = {}; }
   const uint = (x, max) => Number.isFinite(x) ? Math.max(0, Math.min(max, Math.trunc(x))) : 0;
-  const unlocked = uint(data.unlocked, BOSS_STAGE);
+  let unlocked = uint(data.unlocked, BOSS_STAGE);
+  const epilogueSeen = data.epilogueSeen === true || data.epilogueSeen === 1;
+  let clears = Number.isInteger(data.clears) ? data.clears & 127 : null;
+  if (clears === null) {
+    if (epilogueSeen && (unlocked === 3 || unlocked === 5)) unlocked++;
+    clears = unlocked > 6 ? 0 : (1 << unlocked) - 1;
+  }
   const bonusUnlocked = unlocked === BOSS_STAGE && (data.bonusUnlocked === true || data.bonusUnlocked === 1);
   const save = {
     ...data, stage: uint(data.stage, BONUS_STAGE), unlocked, bonusUnlocked,
     bonusBest: bonusUnlocked ? uint(data.bonusBest, 0xffffffff) : 0,
     tutDone: data.tutDone === true || data.tutDone === 1,
     introSeen: data.introSeen === true || data.introSeen === 1,
-    epilogueSeen: data.epilogueSeen === true || data.epilogueSeen === 1,
+    epilogueSeen, clears,
+    endingSeen: data.endingSeen === true || data.endingSeen === 1,
+    sparTip: data.sparTip === true || data.sparTip === 1,
     lang: data.lang === 1 ? 1 : 0,
     seeds: uint(data.seeds, 0xffffffff), best: uint(data.best, 0xffffffff),
     skills: data.skills & 0xfd, owned: data.owned & 7, equip: data.equip & data.owned & 7,

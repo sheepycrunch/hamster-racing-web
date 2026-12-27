@@ -1,8 +1,8 @@
 // Boot the controls first. Neither the engine module nor the pack gates sound check.
-import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=09c4065f';
-import { initGuide, createSoundCheck } from './guide.js?v=09c4065f';
-import { bindTouchControls } from './mobile_controls.js?v=09c4065f';
-import { drawKey, layoutDeck } from './deck.js?v=09c4065f';
+import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=c1e53165';
+import { initGuide, createSoundCheck } from './guide.js?v=c1e53165';
+import { bindTouchControls } from './mobile_controls.js?v=c1e53165';
+import { drawKey, layoutDeck, syncPractice } from './deck.js?v=c1e53165';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen'), ctx2d = canvas.getContext('2d', { alpha: false });
@@ -15,8 +15,8 @@ const query = new URLSearchParams(location.search);
 
 // Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
 const repo = /^\/web\/(?:index\.html)?$/.test(location.pathname);
-const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=09c4065f');
-const EXPECTED_HPK_BYTES = 14935740; // Refreshed from the actual pack by build_web_site.py.
+const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=c1e53165');
+const EXPECTED_HPK_BYTES = 7066522; // Refreshed from the actual pack by build_web_site.py.
 
 async function readWithProgress(res, signal) {
   // Fetch exposes decoded chunks. Content-Length can describe compressed bytes
@@ -75,7 +75,9 @@ function syncFullscreen() {
 }
 
 const KEYMAP = { KeyD: 'D', ArrowRight: 'D', KeyA: 'A', ArrowLeft: 'A', KeyW: 'W', ArrowUp: 'W', KeyS: 'S',
-  ArrowDown: 'S', Space: 'SPACE', Enter: 'SPACE', NumpadEnter: 'SPACE', KeyR: 'R', KeyC: 'C', Escape: 'ESC' };
+  ArrowDown: 'S', Space: 'SPACE', Enter: 'SPACE', NumpadEnter: 'SPACE', KeyR: 'R', KeyC: 'C', KeyL: 'L', Escape: 'ESC',
+  KeyQ: 'Q', KeyI: 'I' };
+for (let i = 1; i <= 5; ++i) KEYMAP['Digit' + i] = KEYMAP['Numpad' + i] = String(i);
 
 function wireInput(game) {
   const { audio } = check, { input } = game;
@@ -119,7 +121,7 @@ function wireInput(game) {
       if (!$('volumePanel').hidden) { closeVolume(); return; }
       // Let the command viewer receive its advertised close key. Keep
       // browser-owned Escape from also quitting a race or leaving the shop.
-      if (fullscreen() && !game.inCommandDemo) { toggleFullscreen(); return; }
+      if (fullscreen() && !game.inCommandDemo && game.state !== 'map' && !game.sparring) { toggleFullscreen(); return; }
     } else if (key === 'SPACE' && e.target.dataset.key) {
       key = e.target.dataset.key;
     } else if (e.target.closest('button, input')) {
@@ -151,7 +153,9 @@ function wireInput(game) {
     if (event.button !== 0) return;
     if (!audio.ready) audio.unlock();
     canvas.focus({ preventScroll: true });
-    input.click(); // Only the counter root and dialogue consume pointer presses.
+    const rect = canvas.getBoundingClientRect();
+    input.click((event.clientX - rect.left) * canvas.width / rect.width,
+      (event.clientY - rect.top) * canvas.height / rect.height);
   });
   $('mobileControls').addEventListener('pointerdown', () => {
     if (!audio.ready) audio.unlock();
@@ -167,6 +171,7 @@ function loop(game) {
     last = now;
     if (acc >= STEP) {
       while (acc >= STEP) { game.tick({ deferAudio: true }); acc -= STEP; }
+      if (drop.dataset.mode === 'mobile') syncPractice(game.sparring);
       pixels.set(game.render());
       game.pumpAudio();
       ctx2d.putImageData(image, 0, 0);
@@ -205,7 +210,7 @@ async function prepare(file) {
     // Observe both rejections immediately, even if the other request is slow.
     const [pack, { createGame }] = await Promise.all([
       readPack(),
-      import('./runtime.js?v=09c4065f').catch(error => {
+      import('./runtime.js?v=c1e53165').catch(error => {
         message = '게임 모듈을 불러오지 못했습니다.';
         picker = false;
         throw error;

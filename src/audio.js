@@ -1,21 +1,19 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { bossAudio } from './engine_data.js?v=09c4065f';
-import { parseSfx } from './hpk.js?v=09c4065f';
-import { impact } from './reveal_impact.js?v=09c4065f';
-import { tuning } from './tuning.js?v=09c4065f';
+import { bossAudio } from './engine_data.js?v=c1e53165';
+import { parseSfx } from './hpk.js?v=c1e53165';
+import { impact } from './reveal_impact.js?v=c1e53165';
+import { tuning } from './tuning.js?v=c1e53165';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
   BGM_CLEAR: 14, SEED: 15, LEGEND1: 16, LEGEND2: 17, LEGEND3: 18, TALK: 19, STING: 20,
   SPRAY_PAINT: 21, DRILLY_RISER: 22, CURTAIN_SWAP: 23,
-  STAGE1: 24, STAGE2: 25, STAGE3: 26, STAGE4: 27, STAGE5: 28, STAGE6: 29, STAGE7: 30,
 };
-export const stageMusic = campaign => campaign >= 1 && campaign <= 6 ? SFX.STAGE1 + campaign - 1 : SFX.BGM_LOOP;
 
 export const AUDIO_RATE = 22050;
 const BLOCK = 512, Q16 = 65536, STRIDE = AUDIO_RATE / 5, SLICES = 14;
 const NPC = 9, CLERK = 10, REPLY = 11;
-const STATE = { PLAY: 1, OVER: 4, TITLE: 5, GRAB: 6, CLEAR: 7, LEGEND: 8, SHOP: 9, TUTORIAL: 10, ARENA_TALK: 11 };
+const STATE = { PLAY: 1, OVER: 4, TITLE: 5, GRAB: 6, CLEAR: 7, LEGEND: 8, SHOP: 9, TUTORIAL: 10, ARENA_TALK: 11, MAP: 12 };
 const dialogueState = state => state === STATE.SHOP || state === STATE.ARENA_TALK;
 const SHOP_TALK = 2, SHOP_FILM = 4, REACT = 2, DIALOG_CUT = -2;
 const SHOP_RATES = [49097, 52016, 55109, 58386, 61858, 65536, 69433, 73562, 77936, 82570, 87480, 92682];
@@ -126,7 +124,7 @@ export class PcmMixer {
       bearing.nextGain = music.nextGain = 0;
       return;
     }
-    if (state === STATE.TITLE || dialogueState(state)) {
+    if (state === STATE.TITLE || state === STATE.MAP || dialogueState(state)) {
       bearing.nextGain = 0;
       let gain = 1248;
       if (dialogueState(state) && (menu === SHOP_TALK || menu === SHOP_FILM)) {
@@ -138,7 +136,7 @@ export class PcmMixer {
         if (bgm === 1) gain = 320;
         else if (bgm >= 2) gain = 0;
       }
-      const slot = state === STATE.ARENA_TALK ? (victory ? SFX.BGM_CLEAR : stageMusic(campaign)) :
+      const slot = state === STATE.ARENA_TALK ? (victory ? SFX.BGM_CLEAR : SFX.BGM_LOOP) :
         state === STATE.SHOP ? SFX.BGM_SHOP : SFX.BGM_TITLE;
       this.bind(music, slot, Q16, gain);
       return;
@@ -151,7 +149,7 @@ export class PcmMixer {
       this.bind(music, state === STATE.CLEAR ? SFX.BGM_CLEAR : SFX.BGM_TUTORIAL, Q16, 1516);
     } else {
       const rate = f32(panic) > 0.5 ? f32(pitch * f32(1.28)) : pitch;
-      this.bind(music, stageMusic(campaign), roundEven(rate), state === STATE.OVER ? 256 : 1516);
+      this.bind(music, SFX.BGM_LOOP, roundEven(rate), state === STATE.OVER ? 256 : 1516);
     }
   }
 
@@ -215,7 +213,7 @@ export class PcmMixer {
       fade = rest || (bits & (SQUEAK | TALK));
     } else {
       bits &= ~TALK;
-      fade = dialogueState(gs.state) || gs.state === STATE.TITLE || gs.syllable === DIALOG_CUT || (bits & (TITLE | LEGEND));
+      fade = dialogueState(gs.state) || gs.state === STATE.TITLE || gs.state === STATE.MAP || gs.syllable === DIALOG_CUT || (bits & (TITLE | LEGEND));
     }
     if (fade) {
       for (const v of this.voices) {
@@ -306,7 +304,7 @@ function readState(view, o) {
     cues, events, state: u(o.GS_STATE), rpm: view.getFloat32(o.GS_AUDIO_RPM_NORM, true),
     slow: view.getFloat32(o.GS_SLOWMO_SCALE, true), panic: view.getFloat32(o.GS_PLR_PANIC, true),
     dance: !!o.GS_FILM_TICK && u(o.GS_STORY_SCENE) === o.STORY_ENDING && u(o.GS_FILM_TICK) < o.DANCE_LENGTH,
-    victory: !u(o.GS_BOSS_HP), campaign: o.GS_CAMPAIGN ? u(o.GS_CAMPAIGN) : 0,
+    victory: !u(o.GS_BOSS_HP), campaign: (o.GS_CAMPAIGN && u(o.GS_CAMPAIGN)) || (o.GS_SPARRING && u(o.GS_SPARRING)),
     menu: u(o.GS_SHOP_MENU), shot: u(o.GS_SHOP_CAM_SHOT), line: u(o.GS_SHOP_DIALOG_IDX),
     // Older packaged engines expose the edge alone. New ones retain DIALOG_CUT
     // across catch-up ticks even after the input edge has been released.
@@ -644,14 +642,13 @@ export class AudioEngine {
 
   setWhirr(norm, slow = 1, arena = false, fx = 0) {
     const gs = this.legacy;
-    gs.campaign = this.bgmSlot >= SFX.STAGE1 && this.bgmSlot <= SFX.STAGE6 ? this.bgmSlot - SFX.STAGE1 + 1 : 0;
     switch (this.bgmSlot) {
       case SFX.BGM_TITLE: gs.state = STATE.TITLE; break;
       case SFX.BGM_SHOP: gs.state = STATE.SHOP; break;
       case SFX.BGM_CLEAR: gs.state = STATE.CLEAR; break;
       case SFX.BGM_TUTORIAL: gs.state = STATE.TUTORIAL; break;
       case SFX.BGM_LOOP: gs.state = this.gameOver ? STATE.OVER : STATE.PLAY; break;
-      default: gs.state = gs.campaign ? (this.gameOver ? STATE.OVER : STATE.PLAY) : STATE.LEGEND;
+      default: gs.state = STATE.LEGEND;
     }
     if (arena) gs.state = STATE.ARENA_TALK;
     gs.victory = this.bgmSlot === SFX.BGM_CLEAR;

@@ -1,4 +1,4 @@
-import { text, rect, backplate, percent, gauge, DARK, NAVY, INK, GOLD, ICE, CREAM } from './hud.js?v=09c4065f';
+import { text, rect, backplate, percent, gauge, DARK, NAVY, INK, GOLD, ICE, CREAM } from './hud.js?v=c1e53165';
 
 const $ = id => document.getElementById(id);
 const key = name => document.querySelector('[data-key="' + name + '"]');
@@ -64,10 +64,11 @@ function drawPad(pad) {
 export function drawKey(button) {
   if (button.hasAttribute('data-pad')) return drawPad(button);
   const ctx = surface(button), { width: w, height: h } = ctx.canvas;
-  const pressed = button.classList.contains('pressed') || button.getAttribute('aria-expanded') === 'true';
+  const pressed = button.classList.contains('pressed') || button.getAttribute('aria-expanded') === 'true' ||
+    button.getAttribute('aria-pressed') === 'true';
   const jump = button.dataset.key === 'SPACE';
   const cx = Math.floor(w / 2), cy = Math.floor(h / 2) + (pressed ? 1 : -1);
-  let label = button.textContent.trim(), color = pressed ? GOLD : CREAM;
+  let label = button.dataset.label || button.textContent.trim(), color = pressed ? GOLD : CREAM;
   if (button.id === 'volBtn') {
     label = 'VOL ' + ($('mute').getAttribute('aria-pressed') === 'true' ? 'OFF' : percent($('gameVol').valueAsNumber));
     color = pressed ? GOLD : ICE;
@@ -79,6 +80,18 @@ export function drawKey(button) {
     return;
   }
   keycap(ctx, 0, 0, w, h, pressed);
+  if (button.dataset.key === 'I') {
+    // Mirror the in-game shield even on a square display with narrow keys.
+    const scale = Math.min(w, h) >= 28 ? 2 : 1;
+    const x = cx - 5 * scale, y = cy - 5 * scale;
+    const guard = button.getAttribute('aria-pressed') === 'true';
+    const tint = guard ? '#67ffac' : '#8295ab';
+    rect(ctx, x, y, 10*scale, 6*scale, tint);
+    rect(ctx, x+scale, y+6*scale, 8*scale, 2*scale, tint);
+    rect(ctx, x+3*scale, y+8*scale, 4*scale, 2*scale, tint);
+    if (guard) rect(ctx, x+2*scale, y+scale, 2*scale, 4*scale, '#ffffff');
+    return;
+  }
   const s = Math.min(jump ? 3 : 2, Math.max(1, Math.floor((w - 8) / (label.length * 6 - 1))));
   if (jump) {
     arrow(ctx, cx - 1, cy - 6 * s, 'W', pressed ? CREAM : GOLD, s);
@@ -109,6 +122,25 @@ function positionVolume(x, y, width, row, inline) {
   move($('mute'), inline ? bar + 4 : Math.floor((width - mute) / 2), inline ? 0 : row + 4, mute, row);
 }
 
+// Reserve a full row only in the back room. Keep it clear of the volume panel,
+// even when rotating a phone while moving.
+export function syncPractice(state) {
+  const panel = $('sparControls');
+  const changed = panel.hidden === !!state;
+  panel.hidden = !state;
+  if (state) {
+    for (const el of panel.querySelectorAll('[data-key]')) {
+      const key = el.dataset.key;
+      const on = String(key === 'Q' ? state.count === 3 : key === 'I' ? state.guard : +key === state.preset);
+      if (on === el.getAttribute('aria-pressed')) continue;
+      el.setAttribute('aria-pressed', on);
+      if (key === 'Q') el.dataset.label = 'X' + state.count;
+      if (!changed) drawKey(el);
+    }
+  }
+  if (changed) layoutDeck();
+}
+
 // Fit the 4:3 frame first. Never borrow its pixels for a pad, a tool or the
 // open volume control, including on short landscape phones and square tablets.
 export function layoutDeck() {
@@ -120,11 +152,20 @@ export function layoutDeck() {
   const vol = $('volBtn'), full = $('fsBtn'), jump = key('SPACE');
   const row = Math.min(46, Math.floor(h * .118), Math.floor(w / 7));
   const gap = 6;
+  const panel = $('sparControls');
+  const practice = mobile && panel && !panel.hidden ? [...panel.querySelectorAll('[data-key]')] : [];
+  const extra = practice.length ? row + gap : 0;
+  function positionPractice(x, y, width) {
+    const step = (width + 3) / 7;
+    practice.forEach((el, i) => move(el, x + i * step, y, step - 3, row));
+  }
   if (wide) {
     const side = mobile ? Math.min(156, Math.floor(w * .24)) : 0;
-    const width = Math.min(w - 2 * side, h * 4 / 3), height = width * .75;
+    const width = Math.min(w - 2 * side, (h - extra) * 4 / 3), height = width * .75;
     const gutter = (w - width) / 2;
-    move($('screen'), gutter, (h - height) / 2, width, height);
+    const top = (h - height - extra) / 2;
+    move($('screen'), gutter, top, width, height);
+    positionPractice(gutter, top + height + gap, width);
     const margin = Math.min(22, Math.floor(h * .036));
     const group = Math.min(gutter, 248);
     const left = Math.floor(group / 2), right = w - left;
@@ -145,7 +186,7 @@ export function layoutDeck() {
     const margin = Math.min(16, Math.floor(w * .04));
     const size = Math.min(108, Math.floor((w - 4 * margin) / 3));
     const inline = !mobile && w >= 540;
-    const reserve = mobile ? 3 * (row + gap) + Math.min(w * .48, h * .32, 240) + 16 : (inline ? 1 : 2) * (row + gap);
+    const reserve = mobile ? extra + 3 * (row + gap) + Math.min(w * .48, h * .32, 240) + 16 : (inline ? 1 : 2) * (row + gap);
     const height = Math.min(w * .75, h - reserve), width = height * 4 / 3;
     move($('screen'), (w - width) / 2, mobile ? 0 : (h + reserve - height) / 2, width, height);
     const space = h - height;
@@ -155,7 +196,8 @@ export function layoutDeck() {
     const pw = Math.min(440, w - 2 * (margin + (inline ? size + gap : 0)));
     positionVolume((w - pw) / 2, inline ? top : top + row + gap, pw, row, true);
     if (mobile) {
-      const ty = top + Math.max(2 * (row + gap), Math.floor(space * .23));
+      const ty = top + Math.max(2 * (row + gap), Math.floor(space * .23)) + extra;
+      positionPractice(margin, ty - extra, w - 2 * margin);
       tools.forEach((el, i) => move(el, margin + i * (w - 2 * margin - size) / 2, ty, size, row));
       const d = Math.floor(Math.min(w * .48, h - ty - row - 2 * gap, 240) / 3) * 3;
       const j = Math.floor(d * .68), cy = Math.min(h - d / 2 - gap, Math.max(ty + row + gap + d / 2, height + space * .67));
@@ -163,7 +205,7 @@ export function layoutDeck() {
       move(jump, Math.floor(w - margin - j - w * .025), Math.floor(cy - j * .4), j, Math.floor(j * .8));
     }
   }
-  if (mobile) [pad, jump, ...tools].forEach(drawKey);
+  if (mobile) [pad, jump, ...tools, ...practice].forEach(drawKey);
   drawKey(full);
   drawVolume();
 }
