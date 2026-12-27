@@ -1,8 +1,8 @@
 // Portable game_tick and raster_render_frame. Win32 presentation, input,
 // persistence and audio output stay in the browser host. No renderer readback
 // or native process is used by this module, including for headless captures.
-import * as engineData from './engine_data.js?v=a78884e8';
-import { TOTAL_ASSETS } from './hpk.js?v=a78884e8';
+import * as engineData from './engine_data.js?v=91747ee2';
+import { TOTAL_ASSETS } from './hpk.js?v=91747ee2';
 
 export const { abi } = engineData;
 const { gs, fb, zb, heap } = engineData.layout;
@@ -10,7 +10,7 @@ const slots = [abi.GS_PTR_MESHES, abi.GS_PTR_TEXTURES, abi.GS_PTR_SFX];
 const count = abi.FB_WIDTH * abi.FB_HEIGHT;
 let modulePromise;
 
-export async function prepareCore() {
+async function loadModule() {
   if (!modulePromise) {
     if (engineData.engine) {
       const bytes = Uint8Array.from(atob(engineData.engine), c => c.charCodeAt(0));
@@ -29,7 +29,11 @@ export async function prepareCore() {
     }
     modulePromise.catch(() => { modulePromise = null; });
   }
-  const module = await modulePromise;
+  return modulePromise;
+}
+
+export async function prepareCore() {
+  const module = await loadModule();
   return (pack, seed = () => Math.random() * 0x100000000) => {
     if (pack.loaded !== TOTAL_ASSETS || pack.errors.length) throw new Error('Incomplete v21 HPAK');
     const { exports } = new WebAssembly.Instance(module, {
@@ -39,8 +43,13 @@ export async function prepareCore() {
   };
 }
 
-export async function createCore(pack, seed) {
-  return (await prepareCore())(pack, seed);
+export async function createCore(pack, seed = () => Math.random() * 0x100000000) {
+  if (pack.loaded !== TOTAL_ASSETS || pack.errors.length) throw new Error('Incomplete v21 HPAK');
+  const module = await loadModule();
+  const { exports } = await WebAssembly.instantiate(module, {
+    env: { sin: Math.sin, cos: Math.cos, atan2: Math.atan2, seed },
+  });
+  return new Core(exports, pack);
 }
 
 class Core {
@@ -53,6 +62,7 @@ class Core {
     this.view = new DataView(memory.buffer, gs, abi.GAMESTATE_SIZE);
     this.state = new Uint8Array(memory.buffer, gs, abi.GAMESTATE_SIZE);
     this.xrgb = new Uint32Array(memory.buffer, fb, count);
+    this.xrgbBytes = new Uint8Array(memory.buffer, fb, count * 4);
     this.depth = new Uint16Array(memory.buffer, zb, count);
     this.fb = new Uint32Array(count);
     this.bindPointers();
@@ -93,6 +103,15 @@ class Core {
     this.set(abi.GS_INPUT_REL, rel ?? (prev & ~held));
     this.api.game_tick();
     this.set(abi.GS_FX_FLAGS, abi.FX_ALL_DEFAULT);
+  }
+
+  renderRaw() {
+    this.api.raster_render_frame();
+    if (this.xrgbBytes.buffer !== this.api.memory.buffer) {
+      this.xrgb = new Uint32Array(this.api.memory.buffer, fb, count);
+      this.xrgbBytes = new Uint8Array(this.api.memory.buffer, fb, count * 4);
+    }
+    return this.xrgbBytes;
   }
 
   render() {

@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=a78884e8';
+import { abi as A, createCore } from './core.js?v=91747ee2';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=a78884e8';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=91747ee2';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -198,6 +198,7 @@ class Runtime {
   }
 
   render() { return this.core.render(); }
+  renderRaw() { return this.core.renderRaw(); }
 
   debugEnter(scene) {
     // Reuse real transitions and their camera initialization, also for CLI previews.

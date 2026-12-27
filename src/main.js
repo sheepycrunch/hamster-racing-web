@@ -1,21 +1,21 @@
 // Boot the controls first. Neither the engine module nor the pack gates sound check.
-import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=a78884e8';
-import { initGuide, createSoundCheck } from './guide.js?v=a78884e8';
-import { bindTouchControls } from './mobile_controls.js?v=a78884e8';
-import { drawKey, layoutDeck, syncPractice } from './deck.js?v=a78884e8';
+import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=91747ee2';
+import { initGuide, createSoundCheck } from './guide.js?v=91747ee2';
+import { bindTouchControls } from './mobile_controls.js?v=91747ee2';
+import { drawKey, layoutDeck, syncPractice } from './deck.js?v=91747ee2';
+import { createPresenter } from './presenter.js?v=91747ee2';
 
 const $ = id => document.getElementById(id);
-const canvas = $('screen'), ctx2d = canvas.getContext('2d', { alpha: false });
+const canvas = $('screen');
+const presenter = createPresenter(canvas);
 const drop = $('drop'), overlay = $('overlay'), start = $('start'), status = $('status');
 const check = createSoundCheck();
 const guide = initGuide(check, canvas);
-const image = ctx2d.createImageData(canvas.width, canvas.height);
-const pixels = new Uint32Array(image.data.buffer);
 const query = new URLSearchParams(location.search);
 
 // Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
 const repo = /^\/web\/(?:index\.html)?$/.test(location.pathname);
-const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=a78884e8');
+const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=91747ee2');
 const EXPECTED_HPK_BYTES = 13498083; // Refreshed from the actual pack by build_web_site.py.
 
 async function readWithProgress(res, signal) {
@@ -96,10 +96,16 @@ function wireInput(game) {
     canvas.hidden = $('deck').hidden = false;
     syncFullscreen();
     layoutDeck();
-    new ResizeObserver(() => {
-      touch.clear();
-      layoutDeck();
-    }).observe(drop);
+    presenter.resize();
+    const ro = new ResizeObserver(entries => {
+      if (entries.some(e => e.target === drop)) {
+        touch.clear();
+        layoutDeck();
+      }
+      presenter.resize();
+    });
+    ro.observe(drop);
+    ro.observe(canvas);
     canvas.focus({ preventScroll: true });
     // Even debug scenes require confirmation. A query must never bypass sound check.
     if (query.get('scene')) game.debugEnter(query.get('scene'));
@@ -154,8 +160,8 @@ function wireInput(game) {
     if (!audio.ready) audio.unlock();
     canvas.focus({ preventScroll: true });
     const rect = canvas.getBoundingClientRect();
-    input.click((event.clientX - rect.left) * canvas.width / rect.width,
-      (event.clientY - rect.top) * canvas.height / rect.height);
+    input.click((event.clientX - rect.left) * presenter.width / rect.width,
+      (event.clientY - rect.top) * presenter.height / rect.height);
   });
   $('mobileControls').addEventListener('pointerdown', () => {
     if (!audio.ready) audio.unlock();
@@ -164,17 +170,16 @@ function wireInput(game) {
 }
 
 function loop(game) {
-  const STEP = 1 / 60;
+  const STEP = 1 / 60, EPS = 0.001;
   let last = performance.now(), acc = 0;
   function frame(now) {
     acc += Math.min(0.125, (now - last) / 1000);
     last = now;
-    if (acc >= STEP) {
-      while (acc >= STEP) { game.tick({ deferAudio: true }); acc -= STEP; }
+    if (acc >= STEP - EPS) {
+      while (acc >= STEP - EPS) { game.tick({ deferAudio: true }); acc -= STEP; }
       if (drop.dataset.mode === 'mobile') syncPractice(game.sparring);
-      pixels.set(game.render());
+      presenter.present(game);
       game.pumpAudio();
-      ctx2d.putImageData(image, 0, 0);
     }
     requestAnimationFrame(frame);
   }
@@ -210,7 +215,7 @@ async function prepare(file) {
     // Observe both rejections immediately, even if the other request is slow.
     const [pack, { createGame }] = await Promise.all([
       readPack(),
-      import('./runtime.js?v=a78884e8').catch(error => {
+      import('./runtime.js?v=91747ee2').catch(error => {
         message = '게임 모듈을 불러오지 못했습니다.';
         picker = false;
         throw error;
@@ -224,7 +229,10 @@ async function prepare(file) {
     check.audio.attachPack(pack);
     guide.updateIndicator();
     wireInput(game);
-    globalThis.__hamster = { game, raster: game.r, audio: check.audio, pack };
+    globalThis.__hamster = {
+      game, raster: game.r, audio: check.audio, pack,
+      presenter: { kind: presenter.kind, desynchronized: presenter.desynchronized },
+    };
     console.info('HPAK ' + (file?.name || packURL) + ': ' + pack.loaded + '/' + TOTAL_ASSETS + ' assets');
     status.textContent = 'START';
     start.disabled = false;
