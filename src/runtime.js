@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=1d2d827b';
+import { abi as A, createCore } from './core.js?v=a289d4f6';
 
-import { currentStorage, loadSave, saveRecord, SAVE_KEY } from './save.js?v=1d2d827b';
+import { currentStorage, loadSave, saveRecord, SAVE_KEY } from './save.js?v=a289d4f6';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -190,9 +190,9 @@ class Runtime {
     this.save.sparTip = !!(progress & A.SPAR_TIP_SEEN);
     this.save.endingSeen = !!(progress & A.LEGACY_ENDING_SEEN);
     this.save.finalEndingSeen = !!(progress & A.FINAL_ENDING_SEEN);
-    this.save.stage11 = this.save.stage;
-    this.save.clears11 = this.save.clears;
-    this.save.unlocked11 = this.save.unlocked;
+    this.save.stage12 = this.save.stage;
+    this.save.clears12 = this.save.clears;
+    this.save.unlocked12 = this.save.unlocked;
     this.save.tutDone = !!this.save.tutDone;
     this.save.bonusUnlocked = !!this.save.bonusUnlocked;
     this.save.introSeen = !!this.save.introSeen;

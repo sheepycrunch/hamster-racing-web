@@ -11,25 +11,30 @@ export function currentStorage() {
   } catch { return null; }
 }
 
-// Keep the active fields in campaign order inside the application. Only
-// the storage boundary sees the seven-stage projection used by cached tabs.
-const to11 = [0,1,3,4,6,8,9,9,9,9,9,9,9,9,14,9];
-const to7 = [0,1,1,2,3,3,4,4,5,6,6,6,6,6,14,6];
+// Keep the v3 and W4 projections for cached clients. Their readers preserve
+// unknown properties, so a write from either can be merged without losing Snow.
+const to12 = [0,1,3,4,6,9,10,10,10,10,10,10,10,10,14,10];
+const to7 = [0,1,1,2,3,3,4,4,4,5,6,6,6,6,14,6];
+const fromW4 = [0,1,2,3,4,5,6,7,9,10,11,12,12,13,14,15];
+const toW4 = [0,1,2,3,4,5,6,7,7,8,9,10,11,13,14,15];
+const expandW4 = c => (c & 255) | ((c & 0x700) << 1);
+const projectW4 = c => (c & 255) | ((c & 0xe00) >>> 1);
 const flag = v => v === true || v === 1;
 const uint = (x, max) => Number.isFinite(x) ? Math.max(0, Math.min(max, Math.trunc(x))) : 0;
 function translate(bits, legacy) {
   let out = 0;
   for (let i = 0; i < 7; i++) {
-    if (bits & (1 << (legacy ? i : to11[i]))) out |= 1 << (legacy ? to11[i] : i);
+    if (bits & (1 << (legacy ? i : to12[i]))) out |= 1 << (legacy ? to12[i] : i);
   }
   return out;
 }
 
 export function saveRecord(save) {
   const stage = uint(save.stage, BONUS_STAGE);
-  const unlocked = save.unlocked === BOSS_STAGE ? BOSS_STAGE : uint(save.unlocked, 10);
-  const clears = save.clears & 0x7ff;
-  return { ...save, clears11: clears, unlocked11: unlocked, stage11: stage,
+  const unlocked = save.unlocked === BOSS_STAGE ? BOSS_STAGE : uint(save.unlocked, 11);
+  const clears = save.clears & 0xfff;
+  return { ...save, clears12: clears, unlocked12: unlocked, stage12: stage,
+    clears11: projectW4(clears), unlocked11: toW4[unlocked], stage11: toW4[stage],
     finalEndingSeen: !!save.finalEndingSeen, clears: translate(clears, false),
     unlocked: to7[unlocked], stage: to7[stage] };
 }
@@ -44,35 +49,48 @@ export function loadSave(store) {
   if (!valid && epilogueSeen && (oldU === 3 || oldU === 5)) oldU++;
   const old = valid ? data.clears & 127 : oldU <= 6 ? (1 << oldU) - 1 : 0;
   const oldStage = uint(data.stage, BONUS_STAGE);
-  const mappedU = Math.max(to11[oldU], old & 64 ? 10 : 0);
-  const modern = [data.clears11, data.unlocked11, data.stage11].every(Number.isInteger);
+  const mappedU = Math.max(to12[oldU], old & 64 ? 11 : 0);
+  const w4 = [data.clears11, data.unlocked11, data.stage11].every(Number.isInteger);
+  const modern = [data.clears12, data.unlocked12, data.stage12].every(Number.isInteger);
+  const w4U = data.unlocked11 === BOSS_STAGE ? BOSS_STAGE : uint(data.unlocked11, 10);
+  const w4Slot = uint(data.stage11, BONUS_STAGE);
   let stage, unlocked, clears, stale = false;
-  if (modern) {
-    clears = data.clears11 & 0x7ff;
-    unlocked = data.unlocked11 === BOSS_STAGE ? BOSS_STAGE : uint(data.unlocked11, 10);
-    stage = uint(data.stage11, BONUS_STAGE);
-    // A cached v3 tab preserves unknown keys. Only merge if it actually
-    // changed a projection: U11=9 plus a Base flag needn't imply U11=10.
-    stale = valid && translate(clears, false) !== old;
-    if (stale) clears |= translate(old, true);
-    if (stale || (Number.isInteger(data.unlocked) && oldU !== to7[unlocked])) {
+  if (modern || w4) {
+    clears = modern ? data.clears12 & 0xfff : expandW4(data.clears11);
+    unlocked = modern ? (data.unlocked12 === BOSS_STAGE ? BOSS_STAGE : uint(data.unlocked12, 11)) : fromW4[w4U];
+    stage = modern ? uint(data.stage12, BONUS_STAGE) : fromW4[w4Slot];
+    if (modern && w4) {
+      if (projectW4(clears) !== data.clears11 || toW4[unlocked] !== w4U) {
+        clears |= expandW4(data.clears11);
+        unlocked = Math.max(unlocked, fromW4[w4U]);
+        stale = true;
+      }
+      if (toW4[stage] !== w4Slot) {
+        stage = fromW4[w4Slot];
+        stale = true;
+      }
+    }
+    // Only merge a seven-stage projection if an older tab changed it.
+    const oldChanged = valid && translate(clears, false) !== old;
+    if (oldChanged) clears |= translate(old, true);
+    if (oldChanged || (Number.isInteger(data.unlocked) && oldU !== to7[unlocked])) {
       unlocked = Math.max(unlocked, mappedU);
       stale = true;
     }
     if (Number.isInteger(data.stage) && oldStage !== to7[stage]) {
-      stage = Math.min(to11[oldStage], unlocked);
+      stage = Math.min(to12[oldStage], unlocked);
       stale = true;
     }
   } else {
     clears = translate(old, true);
     unlocked = mappedU;
-    stage = Math.min(to11[oldStage], unlocked);
+    stage = Math.min(to12[oldStage], unlocked);
   }
   const bonusUnlocked = unlocked === BOSS_STAGE && flag(data.bonusUnlocked);
   const save = {
     ...data, stage, unlocked, bonusUnlocked,
-    stage11: stage, unlocked11: unlocked, clears11: clears,
-    finalEndingSeen: modern && flag(data.finalEndingSeen),
+    stage12: stage, unlocked12: unlocked, clears12: clears,
+    finalEndingSeen: (modern || w4) && flag(data.finalEndingSeen),
     bonusBest: bonusUnlocked ? uint(data.bonusBest, 0xffffffff) : 0,
     tutDone: data.tutDone === true || data.tutDone === 1,
     introSeen: data.introSeen === true || data.introSeen === 1,

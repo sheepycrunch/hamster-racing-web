@@ -1,17 +1,17 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { bossAudio } from './engine_data.js?v=1d2d827b';
-import { parseSfx } from './hpk.js?v=1d2d827b';
-import { impact } from './reveal_impact.js?v=1d2d827b';
-import { tuning } from './tuning.js?v=1d2d827b';
+import { bossAudio } from './engine_data.js?v=a289d4f6';
+import { parseSfx } from './hpk.js?v=a289d4f6';
+import { impact } from './reveal_impact.js?v=a289d4f6';
+import { tuning } from './tuning.js?v=a289d4f6';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
   BGM_CLEAR: 14, SEED: 15, LEGEND1: 16, LEGEND2: 17, LEGEND3: 18, TALK: 19, STING: 20,
   SPRAY_PAINT: 21, DRILLY_RISER: 22, CURTAIN_SWAP: 23,
   STAGE1: 24, STAGE2: 25, STAGE3: 26, STAGE4: 27, STAGE5: 28, STAGE6: 29, STAGE7: 30,
-  CIRCUS: 31, BEACH: 32, CONSTRUCTION: 33, FINAL_AI: 34,
+  CIRCUS: 31, BEACH: 32, CONSTRUCTION: 33, FINAL_AI: 34, SNOW: 35,
 };
-export const campaignBgm = Object.freeze([24,25,31,26,27,32,28,33,29,30,34]);
+export const campaignBgm = Object.freeze([24,25,31,26,27,32,28,33,35,29,30,34]);
 export const stageMusic = campaign => campaignBgm[campaign - 1] ?? SFX.BGM_LOOP;
 
 export const AUDIO_RATE = 22050;
