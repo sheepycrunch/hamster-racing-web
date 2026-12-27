@@ -1,5 +1,5 @@
 // Packaged runtime metadata; Wasm binary is loaded from ../engine.wasm.
-export const layout = {"gs": 2048, "fb": 16384, "zb": 327680, "heap": 22085632};
+export const layout = {"gs": 2048, "fb": 16384, "zb": 327680, "heap": 23330816};
 export const abi = {
   "FB_WIDTH": 320,
   "FB_HEIGHT": 240,
@@ -4002,4 +4002,4 @@ DgAOAA0ADQANAAwACwAKAAgABgAGAAcACgALAAkABgAEAAQABAAGAAgACQAIAAYABQAFAAQAAgABAAIA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 `;
 export const engine = null;
-export const engineUrl = '../engine.wasm?v=d4d44b4a';
+export const engineUrl = '../engine.wasm?v=f79234aa';
