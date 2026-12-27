@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=c1e53165';
+import { abi as A, createCore } from './core.js?v=a78884e8';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=c1e53165';
+import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=a78884e8';
 export { SAVE_KEY };
 
 const fields = Object.entries({
