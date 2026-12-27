@@ -1,16 +1,18 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { bossAudio } from './engine_data.js?v=0e3d02eb';
-import { parseSfx } from './hpk.js?v=0e3d02eb';
-import { impact } from './reveal_impact.js?v=0e3d02eb';
-import { tuning } from './tuning.js?v=0e3d02eb';
+import { bossAudio } from './engine_data.js?v=d4d44b4a';
+import { parseSfx } from './hpk.js?v=d4d44b4a';
+import { impact } from './reveal_impact.js?v=d4d44b4a';
+import { tuning } from './tuning.js?v=d4d44b4a';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
   BGM_CLEAR: 14, SEED: 15, LEGEND1: 16, LEGEND2: 17, LEGEND3: 18, TALK: 19, STING: 20,
   SPRAY_PAINT: 21, DRILLY_RISER: 22, CURTAIN_SWAP: 23,
   STAGE1: 24, STAGE2: 25, STAGE3: 26, STAGE4: 27, STAGE5: 28, STAGE6: 29, STAGE7: 30,
+  CIRCUS: 31, BEACH: 32, CONSTRUCTION: 33, FINAL_AI: 34,
 };
-export const stageMusic = campaign => campaign >= 1 && campaign <= 7 ? SFX.STAGE1 + campaign - 1 : SFX.BGM_LOOP;
+export const campaignBgm = Object.freeze([24,25,31,26,27,32,28,33,29,30,34]);
+export const stageMusic = campaign => campaignBgm[campaign - 1] ?? SFX.BGM_LOOP;
 
 export const AUDIO_RATE = 22050;
 const BLOCK = 512, Q16 = 65536, STRIDE = AUDIO_RATE / 5, SLICES = 14;
@@ -45,9 +47,10 @@ const EVENTS = [
   [SFX.CURTAIN_SWAP, 7, 3000, Q16],
   [255, 7, 3328, Q16], // embedded chair turn
   [254, 7, 1920, Q16], // headphones
+  [SFX.CURTAIN_SWAP, 4, 1650, 32768], // first swell, from impact to wave arrival
 ];
 const STEP = 1, SQUEAK = 2, NEAR = 1 << 5, TITLE = 1 << 8, LEGEND = 7 << 11;
-const TALK = 1 << 14, LAUGH = 1 << 16, THROW = 1 << 17;
+const TALK = 1 << 14, LAUGH = 1 << 16, THROW = 1 << 17, BREAKER = 1 << 23;
 const MASK = (1 << EVENTS.length) - 1;
 const f32 = Math.fround;
 
@@ -177,6 +180,8 @@ export class PcmMixer {
       if (gs.laugh < 17) { rate = 73562; gain = 3200; }
       else if (gs.laugh < 26) { rate = 87480; gain = 3072; }
       this.bind(v, slot, rate, gain, priority, 573, 2953);
+    } else if (bit === BREAKER) {
+      this.bind(v, slot, rate, gain, priority, 0, 16000);
     } else if (bit === THROW) {
       this.bind(v, slot, rate, gain, priority, 3258, 9373, 278528);
     } else if (bit === TALK) {
@@ -634,6 +639,8 @@ export class AudioEngine {
   clip(slot, first, end, { rate = 1, delay = 0 } = {}) {
     if (slot === SFX.HAND_GRAB && first === 3258 && end === 9373) {
       this.legacy.events |= THROW;
+    } else if (slot === SFX.CURTAIN_SWAP && first === 0 && end === 16000) {
+      this.legacy.events |= BREAKER;
     } else if (slot === SFX.LEGEND2 && first === 573 && end === 2953) {
       // Game batches the three calls. gameplay.asm:2308-2325 fires at 30/21/12.
       const beat = rate === 104032 / Q16 ? 0 : rate === 87480 / Q16 ? 1 : 2;
@@ -646,7 +653,7 @@ export class AudioEngine {
 
   setWhirr(norm, slow = 1, arena = false, fx = 0) {
     const gs = this.legacy;
-    gs.campaign = this.bgmSlot >= SFX.STAGE1 && this.bgmSlot <= SFX.STAGE7 ? this.bgmSlot - SFX.STAGE1 + 1 : 0;
+    gs.campaign = campaignBgm.indexOf(this.bgmSlot) + 1;
     gs.sparring = 0;
     switch (this.bgmSlot) {
       case SFX.BGM_TITLE: gs.state = STATE.TITLE; break;

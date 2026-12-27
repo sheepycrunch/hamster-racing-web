@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=0e3d02eb';
+import { abi as A, createCore } from './core.js?v=d4d44b4a';
 
-import { currentStorage, loadSave, SAVE_KEY } from './save.js?v=0e3d02eb';
+import { currentStorage, loadSave, saveRecord, SAVE_KEY } from './save.js?v=d4d44b4a';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -142,7 +142,9 @@ class Runtime {
     const { core } = this;
     for (const [key, offset] of fields) core.set(offset, this.save[key]);
     core.set(A.GS_STAGE_CLEARS, this.save.clears | (this.save.sparTip ? A.SPAR_TIP_SEEN : 0) |
-      (this.save.endingSeen ? A.BASE_ENDING_SEEN : 0));
+      (this.save.endingSeen ? A.LEGACY_ENDING_SEEN : 0) |
+      (this.save.finalEndingSeen ? A.FINAL_ENDING_SEEN : 0));
+    if (this.save.needsMigration) core.set(A.GS_SAVE_DIRTY, 1);
   }
 
   get state() { return this.stateName(); }
@@ -186,7 +188,11 @@ class Runtime {
     const progress = g.u32(A.GS_STAGE_CLEARS);
     this.save.clears = progress & A.CLEAR_MASK;
     this.save.sparTip = !!(progress & A.SPAR_TIP_SEEN);
-    this.save.endingSeen = !!(progress & A.BASE_ENDING_SEEN);
+    this.save.endingSeen = !!(progress & A.LEGACY_ENDING_SEEN);
+    this.save.finalEndingSeen = !!(progress & A.FINAL_ENDING_SEEN);
+    this.save.stage11 = this.save.stage;
+    this.save.clears11 = this.save.clears;
+    this.save.unlocked11 = this.save.unlocked;
     this.save.tutDone = !!this.save.tutDone;
     this.save.bonusUnlocked = !!this.save.bonusUnlocked;
     this.save.introSeen = !!this.save.introSeen;
@@ -196,7 +202,8 @@ class Runtime {
     }
     if (dirty) {
       try {
-        this.storage?.setItem(SAVE_KEY, JSON.stringify(this.save));
+        this.storage?.setItem(SAVE_KEY, JSON.stringify(saveRecord(this.save)));
+        this.save.needsMigration = false;
         g.set(A.GS_SAVE_DIRTY, 0);
       } catch { /* Keep the dirty bit for the next successful write. */ }
     }
@@ -223,6 +230,8 @@ class Runtime {
     g.set(A.GS_YT_HOLD, 0);
     g.set(A.GS_SHOP_TRANS_MODE, 0);
     g.set(A.GS_CAMPAIGN, 0);
+    g.set(A.GS_KIT, 0);
+    g.set(A.GS_MECH_WAVE, 0);
     g.set(A.GS_BOSS_ACTIVE, 0);
     if (scene === 'tutorial') return g.api.game_start_tutorial();
     if (scene === 'boss') return g.api.game_start_boss();

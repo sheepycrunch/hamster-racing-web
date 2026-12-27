@@ -23,8 +23,9 @@ export const SFX_NAMES = ['bearing_whirr', 'paw_step', 'squeak_cute', 'rival_bum
   'bgm_title', 'bgm_tutorial', 'fail_riser', 'bgm_shop', 'bgm_clear', 'seed_pickup',
   'legend_line1', 'legend_line2', 'legend_line3', 'shopkeeper_talk', 'cine_sting', 'sfx_spray_paint', 'sfx_drilly_riser', 'sfx_curtain_swap',
   'bgm_stage1_park', 'bgm_stage2_gym', 'bgm_stage3_road', 'bgm_stage4_playground',
-  'bgm_stage5_station', 'bgm_stage6_downtown', 'bgm_stage7_base'];
-const LOOP_SFX = new Set([0, 6, 10, 11, 13, 14, 24, 25, 26, 27, 28, 29, 30]);
+  'bgm_stage5_station', 'bgm_stage6_downtown', 'bgm_stage7_base',
+  'bgm_stage_circus', 'bgm_stage_beach', 'bgm_stage_construction', 'bgm_stage_final_ai'];
+const LOOP_SFX = new Set([0, 6, 10, 11, 13, 14, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]);
 export const TOTAL_ASSETS = MESH_NAMES.length + TEX_NAMES.length + SFX_NAMES.length;
 
 const tag = (dv, o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
