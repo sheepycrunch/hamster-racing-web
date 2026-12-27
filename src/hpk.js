@@ -21,8 +21,10 @@ export const TEX_NAMES = ['hamster_player', 'saucer', 'cage_floor', 'hamster_riv
 export const SFX_NAMES = ['bearing_whirr', 'paw_step', 'squeak_cute', 'rival_bump',
   'spinout_screech', 'splat_boing', 'bgm_loop', 'hand_grab', 'clear_fanfare', 'voice_title',
   'bgm_title', 'bgm_tutorial', 'fail_riser', 'bgm_shop', 'bgm_clear', 'seed_pickup',
-  'legend_line1', 'legend_line2', 'legend_line3', 'shopkeeper_talk', 'cine_sting', 'sfx_spray_paint', 'sfx_drilly_riser', 'sfx_curtain_swap'];
-const LOOP_SFX = new Set([0, 6, 10, 11, 13, 14]);
+  'legend_line1', 'legend_line2', 'legend_line3', 'shopkeeper_talk', 'cine_sting', 'sfx_spray_paint', 'sfx_drilly_riser', 'sfx_curtain_swap',
+  'bgm_stage1_park', 'bgm_stage2_gym', 'bgm_stage3_road', 'bgm_stage4_playground',
+  'bgm_stage5_station', 'bgm_stage6_downtown', 'bgm_stage7_base'];
+const LOOP_SFX = new Set([0, 6, 10, 11, 13, 14, 24, 25, 26, 27, 28, 29, 30]);
 export const TOTAL_ASSETS = MESH_NAMES.length + TEX_NAMES.length + SFX_NAMES.length;
 
 const tag = (dv, o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
@@ -82,8 +84,8 @@ export function parseSfx(buf, off, size, slot) {
   const dv = new DataView(buf, off, size);
   if (size < 16 || tag(dv, 0) !== 'HSFX') throw new Error('bad HSFX magic');
   const rate = dv.getUint32(4, true), n = dv.getUint32(8, true), loop = dv.getUint32(12, true);
-  if (rate !== (slot >= 21 ? 44100 : 22050) || !n || 16 + n * 2 !== size) throw new Error('bad HSFX header');
-  if (slot !== undefined && (loop ? 1 : 0) !== (LOOP_SFX.has(slot) ? 1 : 0)) throw new Error('HSFX loop flag mismatch');
+  if (rate !== (slot >= 21 && slot <= 23 ? 44100 : 22050) || !n || 16 + n * 2 !== size) throw new Error('bad HSFX header');
+  if (slot !== undefined && loop !== Number(LOOP_SFX.has(slot))) throw new Error('HSFX loop flag mismatch');
   const pcm = new Float32Array(n);
   for (let i = 0; i < n; i++) pcm[i] = dv.getInt16(16 + i * 2, true) / 32768;
   return { rate, loop: !!loop, pcm };
@@ -197,8 +199,10 @@ export async function unpackHpk(buf, { decodeAudio = decodeAudioDefault } = {}) 
     const kind = dv.getUint32(o, true), slot = dv.getUint32(o + 4, true);
     const off = dv.getUint32(o + 8, true), size = dv.getUint32(o + 12, true);
     if (off + size > rawSize) throw new Error('HWP1 entry past rawSize');
-    if (kind === 0) {
-      if (geoPos + size > geo.length) throw new Error('HWP1 mesh stream truncated');
+    // Without an external audio table, HSFX lives in the deflate stream
+    // verbatim. Still support older HWP1 downloads with MP3 clips.
+    if (kind === 0 || (kind === 2 && !sfxCount)) {
+      if (geoPos + size > geo.length) throw new Error('HWP1 asset stream truncated');
       out.set(geo.subarray(geoPos, geoPos + size), off);
       geoPos += size;
     } else if (kind === 1) {

@@ -1,5 +1,5 @@
 // The host draws with the same 5 x 7 cells and six-pixel advance as hud_font.asm.
-import { HUD_FONT } from './font.js?v=fba31183';
+import { HUD_FONT } from './font.js?v=09c4065f';
 
 export const INK = '#181020', DARK = '#0a0c14', NAVY = '#334459', EMPTY = '#344758';
 export const CREAM = '#fff4d1', ICE = '#8de4ff', GOLD = '#ffe066', CORAL = '#ff5a5a';
@@ -31,7 +31,7 @@ export function hearts(r, hp) {
   }
 }
 
-export function bossChunks(r, b, colors, label) {
+export function bossChunks(r, b, colors, label, combo = 0) {
   for (let n = 1; n <= 3; n++) {
     const x = 11 + (n-1)*32;
     r.rect(x, 25, 31, 6, colors.INK);
@@ -41,7 +41,7 @@ export function bossChunks(r, b, colors, label) {
     const open = n === b.hp && b.groggyT;
     if (w) r.rect(x+1, 26, w, 4, open ? (b.hitCd >= 7 ? colors.CREAM : colors.GOLD) : colors.CORAL);
   }
-  if (b.groggyT) label(r, 'GROGGY! STOMP!', 11, 34, colors.GOLD);
+  if (b.groggyT) label(r, combo ? 'GROGGY! MIX X' + combo : 'GROGGY! STOMP!', 11, 34, colors.GOLD);
   else if (b.open) label(r, 'COUNTER!', 11, 34, colors.ICE);
 }
 
