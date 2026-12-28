@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=480e54e0';
+import { abi as A, createCore } from './core.js?v=9dc72752';
 
-import { currentStorage, loadSave, saveRecord, SAVE_KEY } from './save.js?v=480e54e0';
+import { currentStorage, loadSave, saveRecord, SAVE_KEY } from './save.js?v=9dc72752';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -108,7 +108,8 @@ export class Controls {
     if (edge & A.KEY_CLICK) {
       const menu = core.u32(A.GS_SHOP_MENU);
       const speech = (state === A.STATE_SHOP || state === A.STATE_ARENA_TALK) &&
-        (menu === A.SHOP_MENU_TALK || menu === A.SHOP_MENU_ROOT || menu === A.SHOP_MENU_BRANCH || core.u32(A.GS_YT_HOLD));
+        (menu === A.SHOP_MENU_TALK || menu === A.SHOP_MENU_ASK || menu === A.SHOP_MENU_ROOT ||
+         menu === A.SHOP_MENU_BRANCH || core.u32(A.GS_YT_HOLD));
       const pointable = this.point && (state === A.STATE_TITLE || practice);
       if (core.u32(A.GS_SHOP_TRANS_MODE) || (!speech && state !== A.STATE_MAP && !pointable)) edge &= ~A.KEY_CLICK;
       else core.set(A.GS_POINTER, this.point);
@@ -233,6 +234,9 @@ class Runtime {
     g.set(A.GS_KIT, 0);
     g.set(A.GS_MECH_WAVE, 0);
     g.set(A.GS_BOSS_ACTIVE, 0);
+    g.set(A.GS_STORY_ENTRY, 0);
+    g.set(A.GS_STORY_SCENE, 0);
+    g.set(A.GS_SHOP_MENU, A.SHOP_MENU_ROOT);
     if (scene === 'tutorial') return g.api.game_start_tutorial();
     if (scene === 'boss') return g.api.game_start_boss();
     if (/^stage(?:[0-9]|1[0-5])?$/.test(scene)) {
@@ -242,10 +246,11 @@ class Runtime {
       return g.api.game_init();
     }
     g.api.begin_title();
-    if (scene === 'map' || scene === 'youtube') {
+    if (scene === 'map') {
       g.set(A.GS_INTRO_SEEN, 1);
-      g.set(A.GS_TUT_COMPLETED, Number(scene === 'map'));
+      g.set(A.GS_TUT_COMPLETED, 1);
       g.step(A.KEY_SPACE, A.KEY_SPACE);
+      while (g.u32(A.GS_STATE) === A.STATE_TITLE_GRAB) g.step();
       return g.step();
     }
     const cur = { shop: 0, branch: 0, talk: 0, advice: 0, customize: 1, upgrade: 2, spar: 0 }[scene];

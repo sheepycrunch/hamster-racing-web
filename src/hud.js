@@ -1,5 +1,5 @@
 // The host draws with the same 5 x 7 cells and six-pixel advance as hud_font.asm.
-import { HUD_FONT } from './font.js?v=480e54e0';
+import { HUD_FONT } from './font.js?v=9dc72752';
 
 export const INK = '#181020', DARK = '#0a0c14', NAVY = '#334459', EMPTY = '#344758';
 export const CREAM = '#fff4d1', ICE = '#8de4ff', GOLD = '#ffe066', CORAL = '#ff5a5a';
@@ -31,8 +31,6 @@ export function hearts(r, hp) {
   }
 }
 
-const MOVE_LABELS = [['STOMP',22],['RUSH',85],['UPPER',145],['BARREL',201],['FLURRY',262]];
-
 export function bossHealth(r, b, colors, label, campaign, hitstop) {
   if (campaign) {
     const width = hp => Math.floor(93 * hp / b.maxHp);
@@ -52,12 +50,6 @@ export function bossHealth(r, b, colors, label, campaign, hitstop) {
     label(r, String(b.maxHp), 94, 34, colors.CREAM);
     const factor = b.beatPower / 2 || 1;
     r.center('MIX X'+factor, 13, factor < 1 ? colors.AMBER : factor >= 3 ? colors.MINT : colors.GOLD, 2);
-    MOVE_LABELS.forEach(([text,x], i) => {
-      const active = b.chain.includes(i+1);
-      const color = b.beatKind === i+1 ? colors.GOLD : active ? colors.ICE : [151,143,171];
-      if (active) r.rect(x, 230, text.length*6-1, 2, color);
-      label(r, text, x, 220, color);
-    });
     return;
   }
   for (let n = 1; n <= 3; n++) {
