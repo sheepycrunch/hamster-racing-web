@@ -1,5 +1,5 @@
 // The host draws with the same 5 x 7 cells and six-pixel advance as hud_font.asm.
-import { HUD_FONT } from './font.js?v=a289d4f6';
+import { HUD_FONT } from './font.js?v=480e54e0';
 
 export const INK = '#181020', DARK = '#0a0c14', NAVY = '#334459', EMPTY = '#344758';
 export const CREAM = '#fff4d1', ICE = '#8de4ff', GOLD = '#ffe066', CORAL = '#ff5a5a';
@@ -31,7 +31,35 @@ export function hearts(r, hp) {
   }
 }
 
-export function bossChunks(r, b, colors, label, combo = 0) {
+const MOVE_LABELS = [['STOMP',22],['RUSH',85],['UPPER',145],['BARREL',201],['FLURRY',262]];
+
+export function bossHealth(r, b, colors, label, campaign, hitstop) {
+  if (campaign) {
+    const width = hp => Math.floor(93 * hp / b.maxHp);
+    r.rect(11, 25, 95, 6, colors.INK);
+    r.rect(12, 26, 93, 4, [69,55,75]);
+    const remaining = b.finalStop ? hitstop-1 : b.hitCd;
+    const duration = b.finalStop ? 6 : 9;
+    if (remaining > 0) {
+      const chip = Math.floor(93*(b.hp*duration + b.beatDamage*remaining)/(b.maxHp*duration));
+      r.rect(12, 26, chip, 4, colors.CREAM);
+    }
+    if (b.hp) r.rect(12, 26, width(b.hp), 4, b.groggyT && b.hp*3 > b.maxHp ? colors.GOLD : colors.CORAL);
+    if (!b.groggyT) return;
+    label(r, b.finalStop ? 'KO!' : 'GROGGY!', 11, 34, b.finalStop ? colors.MINT : colors.GOLD);
+    label(r, String(b.hp).padStart(2,'0'), 76, 34, colors.CREAM);
+    label(r, '/', 88, 34, colors.LILAC);
+    label(r, String(b.maxHp), 94, 34, colors.CREAM);
+    const factor = b.beatPower / 2 || 1;
+    r.center('MIX X'+factor, 13, factor < 1 ? colors.AMBER : factor >= 3 ? colors.MINT : colors.GOLD, 2);
+    MOVE_LABELS.forEach(([text,x], i) => {
+      const active = b.chain.includes(i+1);
+      const color = b.beatKind === i+1 ? colors.GOLD : active ? colors.ICE : [151,143,171];
+      if (active) r.rect(x, 230, text.length*6-1, 2, color);
+      label(r, text, x, 220, color);
+    });
+    return;
+  }
   for (let n = 1; n <= 3; n++) {
     const x = 11 + (n-1)*32;
     r.rect(x, 25, 31, 6, colors.INK);
@@ -41,7 +69,7 @@ export function bossChunks(r, b, colors, label, combo = 0) {
     const open = n === b.hp && b.groggyT;
     if (w) r.rect(x+1, 26, w, 4, open ? (b.hitCd >= 7 ? colors.CREAM : colors.GOLD) : colors.CORAL);
   }
-  if (b.groggyT) label(r, combo ? 'GROGGY! MIX X' + combo : 'GROGGY! STOMP!', 11, 34, colors.GOLD);
+  if (b.groggyT) label(r, 'GROGGY! STOMP!', 11, 34, colors.GOLD);
   else if (b.open) label(r, 'COUNTER!', 11, 34, colors.ICE);
 }
 

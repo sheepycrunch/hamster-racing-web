@@ -11,8 +11,12 @@ export function currentStorage() {
   } catch { return null; }
 }
 
-// Keep the v3 and W4 projections for cached clients. Their readers preserve
-// unknown properties, so a write from either can be merged without losing Snow.
+// Cached clients write a 7-, 11- or 12-stage projection. Preserve the
+// vault across every projection. Only a 13-stage record can clear the dojo.
+const expand12 = c => (c & 0x7ff) | ((c & 0x800) << 1);
+const project12 = c => (c & 0x7ff) | ((c & 0x1000) >>> 1);
+const from12 = i => i === 11 || i === 12 ? i+1 : i;
+const prev12 = i => i === 11 || i === 12 ? i-1 : i;
 const to12 = [0,1,3,4,6,9,10,10,10,10,10,10,10,10,14,10];
 const to7 = [0,1,1,2,3,3,4,4,4,5,6,6,6,6,14,6];
 const fromW4 = [0,1,2,3,4,5,6,7,9,10,11,12,12,13,14,15];
@@ -31,10 +35,12 @@ function translate(bits, legacy) {
 
 export function saveRecord(save) {
   const stage = uint(save.stage, BONUS_STAGE);
-  const unlocked = save.unlocked === BOSS_STAGE ? BOSS_STAGE : uint(save.unlocked, 11);
-  const clears = save.clears & 0xfff;
-  return { ...save, clears12: clears, unlocked12: unlocked, stage12: stage,
-    clears11: projectW4(clears), unlocked11: toW4[unlocked], stage11: toW4[stage],
+  const unlocked = save.unlocked === BOSS_STAGE ? BOSS_STAGE : uint(save.unlocked, 12);
+  const clears = save.clears & 0x1fff;
+  const clears12 = project12(clears), unlocked12 = prev12(unlocked), stage12 = prev12(stage);
+  return { ...save, clears13: clears, unlocked13: unlocked, stage13: stage,
+    clears12, unlocked12, stage12,
+    clears11: projectW4(clears12), unlocked11: toW4[unlocked12], stage11: toW4[stage12],
     finalEndingSeen: !!save.finalEndingSeen, clears: translate(clears, false),
     unlocked: to7[unlocked], stage: to7[stage] };
 }
@@ -52,6 +58,7 @@ export function loadSave(store) {
   const mappedU = Math.max(to12[oldU], old & 64 ? 11 : 0);
   const w4 = [data.clears11, data.unlocked11, data.stage11].every(Number.isInteger);
   const modern = [data.clears12, data.unlocked12, data.stage12].every(Number.isInteger);
+  const w5 = [data.clears13, data.unlocked13, data.stage13].every(Number.isInteger);
   const w4U = data.unlocked11 === BOSS_STAGE ? BOSS_STAGE : uint(data.unlocked11, 10);
   const w4Slot = uint(data.stage11, BONUS_STAGE);
   let stage, unlocked, clears, stale = false;
@@ -86,11 +93,28 @@ export function loadSave(store) {
     unlocked = mappedU;
     stage = Math.min(to12[oldStage], unlocked);
   }
+  // Compare the merged older slots with the projection of the current
+  // selection, so reloading a dojo save never sends the player to Base.
+  if (w5) {
+    const u = data.unlocked13 === BOSS_STAGE ? BOSS_STAGE : uint(data.unlocked13, 12);
+    const slot = uint(data.stage13, BONUS_STAGE);
+    const bits = data.clears13 & 0x1fff;
+    const older = modern || w4 || valid;
+    if (older && (stage !== prev12(slot) || unlocked !== prev12(u) || clears !== project12(bits))) stale = true;
+    stage = older && stage !== prev12(slot) ? from12(stage) : slot;
+    unlocked = older && unlocked !== prev12(u) ? Math.max(u, from12(unlocked)) : u;
+    clears = bits | (older ? expand12(clears) : 0);
+  } else {
+    stage = from12(stage);
+    unlocked = from12(unlocked);
+    clears = expand12(clears);
+  }
   const bonusUnlocked = unlocked === BOSS_STAGE && flag(data.bonusUnlocked);
   const save = {
     ...data, stage, unlocked, bonusUnlocked,
-    stage12: stage, unlocked12: unlocked, clears12: clears,
-    finalEndingSeen: (modern || w4) && flag(data.finalEndingSeen),
+    stage13: stage, unlocked13: unlocked, clears13: clears,
+    stage12: prev12(stage), unlocked12: prev12(unlocked), clears12: project12(clears),
+    finalEndingSeen: (w5 || modern || w4) && flag(data.finalEndingSeen),
     bonusBest: bonusUnlocked ? uint(data.bonusBest, 0xffffffff) : 0,
     tutDone: data.tutDone === true || data.tutDone === 1,
     introSeen: data.introSeen === true || data.introSeen === 1,
@@ -110,7 +134,7 @@ export function loadSave(store) {
   // Avoid touching storage on a fresh profile. A failed migration write
   // remains dirty and uses the host's ordinary retry path.
   Object.defineProperty(save, 'needsMigration', {
-    value: stale || (!modern && Object.keys(data).length > 0), writable: true,
+    value: stale || (!w5 && Object.keys(data).length > 0), writable: true,
   });
   return save;
 }
