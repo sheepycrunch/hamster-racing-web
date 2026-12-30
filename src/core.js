@@ -1,11 +1,11 @@
 // Portable game_tick and raster_render_frame. Win32 presentation, input,
 // persistence and audio output stay in the browser host. No renderer readback
 // or native process is used by this module, including for headless captures.
-import * as engineData from './engine_data.js?v=5956a8f6';
-import { TOTAL_ASSETS } from './hpk.js?v=5956a8f6';
+import * as engineData from './engine_data.js?v=162b1ddf';
+import { TOTAL_ASSETS } from './hpk.js?v=162b1ddf';
 
 export const { abi } = engineData;
-const { gs, fb, zb, heap } = engineData.layout;
+const { gs, fb, zb, heap, v37 } = engineData.layout;
 const slots = [abi.GS_PTR_MESHES, abi.GS_PTR_TEXTURES, abi.GS_PTR_SFX];
 const count = abi.FB_WIDTH * abi.FB_HEIGHT;
 let modulePromise;
@@ -61,6 +61,7 @@ class Core {
     new Uint8Array(memory.buffer, heap, pack.bytes.length).set(pack.bytes);
     this.view = new DataView(memory.buffer, gs, abi.GAMESTATE_SIZE);
     this.state = new Uint8Array(memory.buffer, gs, abi.GAMESTATE_SIZE);
+    this.v37 = v37 ? new DataView(memory.buffer, v37, abi.V37_STATE_SIZE) : null;
     this.xrgb = new Uint32Array(memory.buffer, fb, count);
     this.xrgbBytes = new Uint8Array(memory.buffer, fb, count * 4);
     this.depth = new Uint16Array(memory.buffer, zb, count);
@@ -95,6 +96,10 @@ class Core {
   f32(offset) { return this.view.getFloat32(offset, true); }
   set(offset, x) { this.view.setUint32(offset, x, true); }
   setFloat(offset, x) { this.view.setFloat32(offset, x, true); }
+  v37u32(offset) { return this.v37 ? this.v37.getUint32(offset, true) : 0; }
+  v37f32(offset) { return this.v37 ? this.v37.getFloat32(offset, true) : 0; }
+  setV37(offset, x) { if (this.v37) this.v37.setUint32(offset, x >>> 0, true); }
+  setV37i32(offset, x) { if (this.v37) this.v37.setInt32(offset, x | 0, true); }
 
   step(held = 0, edge, rel) {
     const prev = this.u32(abi.GS_INPUT_FLAGS);

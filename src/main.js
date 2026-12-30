@@ -1,9 +1,9 @@
 // Boot the controls first. Neither the engine module nor the pack gates sound check.
-import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=5956a8f6';
-import { initGuide, createSoundCheck } from './guide.js?v=5956a8f6';
-import { bindTouchControls } from './mobile_controls.js?v=5956a8f6';
-import { drawKey, layoutDeck, syncPractice } from './deck.js?v=5956a8f6';
-import { createPresenter } from './presenter.js?v=5956a8f6';
+import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=162b1ddf';
+import { initGuide, createSoundCheck } from './guide.js?v=162b1ddf';
+import { bindTouchControls } from './mobile_controls.js?v=162b1ddf';
+import { drawKey, layoutDeck, syncPractice } from './deck.js?v=162b1ddf';
+import { createPresenter } from './presenter.js?v=162b1ddf';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen');
@@ -15,7 +15,7 @@ const query = new URLSearchParams(location.search);
 
 // Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
 const repo = /^\/web\/(?:index\.html)?$/.test(location.pathname);
-const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=5956a8f6');
+const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=162b1ddf');
 const EXPECTED_HPK_BYTES = 19002817; // Refreshed from the actual pack by build_web_site.py.
 
 async function readWithProgress(res, signal) {
@@ -78,6 +78,7 @@ const KEYMAP = { KeyD: 'D', ArrowRight: 'D', KeyA: 'A', ArrowLeft: 'A', KeyW: 'W
   ArrowDown: 'S', Space: 'SPACE', Enter: 'SPACE', NumpadEnter: 'SPACE', KeyR: 'R', KeyC: 'C', KeyL: 'L', Escape: 'ESC',
   KeyQ: 'Q', KeyI: 'I' };
 for (let i = 1; i <= 5; ++i) KEYMAP['Digit' + i] = KEYMAP['Numpad' + i] = String(i);
+const V37_KEYBITS = { ShiftLeft: 4, ShiftRight: 4, KeyE: 8, Digit1: 16, Digit2: 32, Digit3: 64, KeyQ: 128, Tab: 256 };
 
 function wireInput(game) {
   const { audio } = check, { input } = game;
@@ -107,8 +108,13 @@ function wireInput(game) {
     ro.observe(drop);
     ro.observe(canvas);
     canvas.focus({ preventScroll: true });
-    // Even debug scenes require confirmation. A query must never bypass sound check.
-    if (query.get('scene')) game.debugEnter(query.get('scene'));
+    // Interactive launch enters v37 Stage 1 by default unless ?scene= requests a legacy scene.
+    const reqScene = query.get('scene');
+    if (reqScene) {
+      if (reqScene !== 'v36') game.debugEnter(reqScene);
+    } else {
+      game.debugEnter('v37');
+    }
     loop(game);
   }
   start.addEventListener('click', begin);
@@ -128,10 +134,18 @@ function wireInput(game) {
       // Let shop submenus and the jump handle Back, while protecting a
       // running race or the shop root from a browser fullscreen exit.
       const back = game.inCommandDemo || game.inTalkBranch || game.inPracticeJump || game.state === 'map' || game.sparring;
-      if (fullscreen() && !back) { toggleFullscreen(); return; }
+      if (fullscreen() && !back && game.state !== 'v37') { toggleFullscreen(); return; }
     } else if (key === 'SPACE' && e.target.dataset.key) {
       key = e.target.dataset.key;
     } else if (e.target.closest('button, input')) {
+      return;
+    }
+    if (game.state === 'v37' && V37_KEYBITS[e.code]) {
+      e.preventDefault();
+      if (!e.repeat) {
+        if (!audio.ready) audio.unlock();
+        input.v37Down(V37_KEYBITS[e.code]);
+      }
       return;
     }
     if (key) e.preventDefault();
@@ -139,7 +153,10 @@ function wireInput(game) {
     if (!audio.ready) audio.unlock();
     input.down(key || '', e.code);
   });
-  window.addEventListener('keyup', e => input.up(e.code));
+  window.addEventListener('keyup', e => {
+    if (V37_KEYBITS[e.code]) input.v37Up(V37_KEYBITS[e.code]);
+    input.up(e.code);
+  });
   window.addEventListener('blur', clear);
   window.addEventListener('pagehide', clear);
   document.addEventListener('visibilitychange', () => {
@@ -156,13 +173,50 @@ function wireInput(game) {
     closeVolume();
     toggleFullscreen();
   });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  document.addEventListener('pointerlockchange', () => {
+    input.v37Locked = document.pointerLockElement === canvas ? 1 : 0;
+    if (!input.v37Locked) {
+      input.v37Up(1);
+      input.v37Up(2);
+    }
+  });
+  window.addEventListener('mousemove', e => {
+    if (game.state === 'v37' && document.pointerLockElement === canvas) {
+      input.v37Move(e.movementX || 0, e.movementY || 0);
+    }
+  });
+  function pressMouse(event) {
+    if (event.button === 0 && !(input.v37Held & 1)) {
+      input.v37Down(1);
+      if (document.pointerLockElement !== canvas) canvas.requestPointerLock?.()?.catch?.(() => {});
+    } else if (event.button === 2) {
+      input.v37Down(2);
+    }
+  }
+  function releaseMouse(event) {
+    if (event.button === 0) input.v37Up(1);
+    else if (event.button === 2) input.v37Up(2);
+  }
+  // Pointer events only cover the first down / last up of a mouse chord.
+  // Mouse events also deliver the intervening aim + fire transitions.
+  canvas.addEventListener('mousedown', event => {
+    if (game.state === 'v37') pressMouse(event);
+  });
+  window.addEventListener('mouseup', releaseMouse);
   canvas.addEventListener('pointerdown', event => {
-    if (event.button !== 0) return;
     if (!audio.ready) audio.unlock();
     canvas.focus({ preventScroll: true });
+    if (game.state === 'v37') return pressMouse(event);
+    if (event.button !== 0) return;
     const rect = canvas.getBoundingClientRect();
     input.click((event.clientX - rect.left) * presenter.width / rect.width,
       (event.clientY - rect.top) * presenter.height / rect.height);
+  });
+  window.addEventListener('pointerup', releaseMouse);
+  window.addEventListener('pointercancel', () => {
+    input.v37Up(1);
+    input.v37Up(2);
   });
   $('mobileControls').addEventListener('pointerdown', () => {
     if (!audio.ready) audio.unlock();
@@ -216,7 +270,7 @@ async function prepare(file) {
     // Observe both rejections immediately, even if the other request is slow.
     const [pack, { createGame }] = await Promise.all([
       readPack(),
-      import('./runtime.js?v=5956a8f6').catch(error => {
+      import('./runtime.js?v=162b1ddf').catch(error => {
         message = '게임 모듈을 불러오지 못했습니다.';
         picker = false;
         throw error;

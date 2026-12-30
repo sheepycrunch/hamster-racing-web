@@ -1,8 +1,8 @@
 // Platform duties of main.asm. Use exactly one instance for a play session,
 // including the previous-frame buffers used by motion blur and hit stop.
-import { abi as A, createCore } from './core.js?v=5956a8f6';
+import { abi as A, createCore } from './core.js?v=162b1ddf';
 
-import { currentStorage, loadSave, saveRecord, SAVE_KEY } from './save.js?v=5956a8f6';
+import { currentStorage, loadSave, saveRecord, SAVE_KEY } from './save.js?v=162b1ddf';
 export { SAVE_KEY };
 
 const fields = Object.entries({
@@ -24,13 +24,26 @@ export class Controls {
     this.sources = new Map();
     this.padPresses = [];
     this.held = this.edge = this.rel = 0;
+    this.primary = this.primaryEdge = this.primaryRel = 0;
     this.pick = this.point = 0;
     this.activity = false;
+    this.v37Held = this.v37Edge = this.v37Rel = 0;
+    this.v37Dx = this.v37Dy = 0;
+    this.v37Locked = 0;
   }
 
   fold() {
-    let next = 0;
-    for (const k of this.sources.values()) next |= A['KEY_'+k] || 0;
+    let next = 0, primary = 0;
+    for (const [source, k] of this.sources) {
+      const bit = A['KEY_' + k] || 0;
+      next |= bit;
+      if (typeof source !== 'string' || !source.startsWith('Arrow')) primary |= bit;
+    }
+    // As in Win64, filter arrow aliases before latching transitions. Even a
+    // complete press and release between two 60 Hz samples must reach the UI.
+    this.primaryEdge |= primary & ~this.primary;
+    this.primaryRel |= this.primary & ~primary;
+    this.primary = primary;
     this.edge |= next & ~this.held;
     this.rel |= this.held & ~next;
     this.held = next;
@@ -54,9 +67,21 @@ export class Controls {
   up(source) { this.sources.delete(source); this.fold(); }
   clear() {
     this.sources.clear();
+    this.primaryEdge = this.primaryRel = 0;
     this.pick = this.point = this.edge = this.padPresses.length = 0;
     this.activity = false;
+    this.v37Held = this.v37Edge = this.v37Rel = this.v37Dx = this.v37Dy = 0;
     this.fold();
+  }
+  v37Down(bit) {
+    if (!(this.v37Held & bit)) { this.v37Held |= bit; this.v37Edge |= bit; }
+  }
+  v37Up(bit) {
+    if (this.v37Held & bit) { this.v37Held &= ~bit; this.v37Rel |= bit; }
+  }
+  v37Move(dx, dy) {
+    this.v37Dx += Math.trunc(dx);
+    this.v37Dy += Math.trunc(dy);
   }
   click(x, y) {
     this.point = 0;
@@ -83,6 +108,7 @@ export class Controls {
     // Keep the live held mask and simultaneous JUMP, but feed ordered presses
     // to the native combo recognizer one per tick. Never replay them in menus.
     if (state !== A.STATE_PLAYING) this.padPresses.length = 0;
+    if (state !== A.STATE_V37) this.primaryEdge = this.primaryRel = 0;
     if (this.padPresses.length) {
       const press = this.padPresses.shift();
       for (const later of this.padPresses) {
@@ -114,6 +140,21 @@ export class Controls {
       if (core.u32(A.GS_SHOP_TRANS_MODE) || (!speech && state !== A.STATE_MAP && !pointable)) edge &= ~A.KEY_CLICK;
       else core.set(A.GS_POINTER, this.point);
     }
+    if (state === A.STATE_V37) {
+      core.setV37(A.V37_IN_HELD, this.v37Held);
+      core.setV37(A.V37_IN_EDGE, this.v37Edge);
+      core.setV37(A.V37_IN_REL, this.v37Rel);
+      core.setV37i32(A.V37_IN_DX, this.v37Dx);
+      core.setV37i32(A.V37_IN_DY, this.v37Dy);
+      core.setV37(A.V37_MOUSE_LOCKED, this.v37Locked);
+      this.v37Edge = this.v37Rel = this.v37Dx = this.v37Dy = 0;
+      this.pick = this.point = 0;
+      core.step(this.primary, this.primaryEdge, this.primaryRel);
+      this.primaryEdge = this.primaryRel = 0;
+      this.edge = this.rel = 0;
+      this.activity = false;
+      return;
+    }
     this.pick = this.point = 0;
     core.step(held, edge, rel);
     this.edge = this.rel = 0;
@@ -126,7 +167,7 @@ export async function createGame(pack, audio, { storage, seed } = {}) {
   return new Runtime(await createCore(pack, seed), audio, storage);
 }
 
-const states = ['intro','playing','fail','fail','gameover','title','grab','clear','legend','shop','playing','arena_talk','map'];
+const states = ['intro','playing','fail','fail','gameover','title','grab','clear','legend','shop','playing','arena_talk','map','v37'];
 
 class Runtime {
   constructor(core, audio, storage) {
@@ -237,6 +278,7 @@ class Runtime {
     g.set(A.GS_STORY_ENTRY, 0);
     g.set(A.GS_STORY_SCENE, 0);
     g.set(A.GS_SHOP_MENU, A.SHOP_MENU_ROOT);
+    if (scene === 'v37') return g.api.v37_enter();
     if (scene === 'tutorial') return g.api.game_start_tutorial();
     if (scene === 'boss') return g.api.game_start_boss();
     if (/^stage(?:[0-9]|1[0-5])?$/.test(scene)) {

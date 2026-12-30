@@ -1,8 +1,8 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { bossAudio } from './engine_data.js?v=5956a8f6';
-import { parseSfx } from './hpk.js?v=5956a8f6';
-import { impact } from './reveal_impact.js?v=5956a8f6';
-import { tuning } from './tuning.js?v=5956a8f6';
+import { bossAudio } from './engine_data.js?v=162b1ddf';
+import { parseSfx } from './hpk.js?v=162b1ddf';
+import { impact } from './reveal_impact.js?v=162b1ddf';
+import { tuning } from './tuning.js?v=162b1ddf';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
@@ -17,7 +17,7 @@ export const stageMusic = campaign => campaignBgm[campaign - 1] ?? SFX.BGM_LOOP;
 export const AUDIO_RATE = 22050;
 const BLOCK = 512, Q16 = 65536, STRIDE = AUDIO_RATE / 5, SLICES = 14;
 const NPC = 9, CLERK = 10, REPLY = 11;
-const STATE = { PLAY: 1, OVER: 4, TITLE: 5, GRAB: 6, CLEAR: 7, LEGEND: 8, SHOP: 9, TUTORIAL: 10, ARENA_TALK: 11, MAP: 12 };
+const STATE = { PLAY: 1, OVER: 4, TITLE: 5, GRAB: 6, CLEAR: 7, LEGEND: 8, SHOP: 9, TUTORIAL: 10, ARENA_TALK: 11, MAP: 12, V37: 13 };
 const dialogueState = state => state === STATE.SHOP || state === STATE.ARENA_TALK;
 const SHOP_TALK = 2, SHOP_FILM = 4, SHOP_BRANCH = 6, SHOP_JUMP = 7, REACT = 2, DIALOG_CUT = -2;
 const SHOP_RATES = [49097, 52016, 55109, 58386, 61858, 65536, 69433, 73562, 77936, 82570, 87480, 92682];
@@ -54,17 +54,36 @@ const TALK = 1 << 14, LAUGH = 1 << 16, THROW = 1 << 17, BREAKER = 1 << 23;
 const MASK = (1 << EVENTS.length) - 1;
 const f32 = Math.fround;
 
-// v36_boss_events.inc followed by v36_boss_sfx_data.inc, assembled flat.
-// The ten IDs form a FIFO, independent of the HPAK slots and event bits.
+// v36_boss_events.inc followed by v36_boss_sfx_data.inc, plus optional V37A trailer (IDs 250..253).
 const bossCues = (() => {
   const raw = Uint8Array.from(atob(bossAudio), c => c.charCodeAt(0));
   const view = new DataView(raw.buffer), table = 10 * 8;
-  return Array.from({ length: 10 }, (_, i) => {
+  const list = Array.from({ length: 10 }, (_, i) => {
     const p = i * 8, off = table + view.getUint32(table + i * 4, true);
     const sound = parseSfx(raw.buffer, off, 16 + 2 * view.getUint32(off + 8, true));
     if (view.getUint8(p) !== 240 + i || sound.loop) throw new Error('Bad boss cue ' + i);
     return [sound, view.getUint8(p + 1), view.getUint16(p + 2, true), view.getUint32(p + 4, true)];
   });
+  let end = table + 10 * 4;
+  for (let i = 0; i < 10; i++) {
+    const off = table + view.getUint32(table + i * 4, true);
+    end = Math.max(end, off + 16 + 2 * view.getUint32(off + 8, true));
+  }
+  const v37Off = (end + 15) & ~15;
+  if (v37Off + 8 <= raw.length &&
+      raw[v37Off] === 0x56 && raw[v37Off + 1] === 0x33 && raw[v37Off + 2] === 0x37 && raw[v37Off + 3] === 0x41) {
+    const n = view.getUint32(v37Off + 4, true);
+    const evBase = v37Off + 8;
+    const tblBase = (evBase + n * 8 + 15) & ~15;
+    for (let i = 0; i < n; i++) {
+      const p = evBase + i * 8;
+      const off = tblBase + view.getUint32(tblBase + i * 4, true);
+      const sound = parseSfx(raw.buffer, off, 16 + 2 * view.getUint32(off + 8, true));
+      if (view.getUint8(p) !== 250 + i || sound.loop) throw new Error('Bad v37 cue ' + i);
+      list.push([sound, view.getUint8(p + 1), view.getUint16(p + 2, true), view.getUint32(p + 4, true)]);
+    }
+  }
+  return list;
 })();
 
 // The reference Game adapter uses the same reserved IDs and Q12 gains.
@@ -129,6 +148,11 @@ export class PcmMixer {
     const [bearing, music] = this.voices;
     if (state === STATE.LEGEND || state === STATE.GRAB) {
       bearing.nextGain = music.nextGain = 0;
+      return;
+    }
+    if (state === STATE.V37) {
+      bearing.nextGain = 0;
+      this.bind(music, SFX.STAGE1, Q16, 1320);
       return;
     }
     if (state === STATE.TITLE || state === STATE.MAP || dialogueState(state)) {
