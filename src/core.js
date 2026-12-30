@@ -1,8 +1,8 @@
 // Portable game_tick and raster_render_frame. Win32 presentation, input,
 // persistence and audio output stay in the browser host. No renderer readback
 // or native process is used by this module, including for headless captures.
-import * as engineData from './engine_data.js?v=dd017b45';
-import { TOTAL_ASSETS } from './hpk.js?v=dd017b45';
+import * as engineData from './engine_data.js?v=58afdd49';
+import { TOTAL_ASSETS } from './hpk.js?v=58afdd49';
 
 export const { abi } = engineData;
 const { gs, fb, zb, heap, v37 } = engineData.layout;

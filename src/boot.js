@@ -1,6 +1,6 @@
-import { hamster, hamsterFrames, hamsterSize } from './boot_sprite.js?v=dd017b45';
-import { runTile } from './run_tile.js?v=dd017b45';
-import { rect, text, backplate, percent, gauge, CREAM, ICE, GOLD, NAVY } from './hud.js?v=dd017b45';
+import { hamster, hamsterFrames, hamsterSize } from './boot_sprite.js?v=58afdd49';
+import { runTile } from './run_tile.js?v=58afdd49';
+import { rect, text, backplate, percent, gauge, CREAM, ICE, GOLD, NAVY } from './hud.js?v=58afdd49';
 
 const $ = id => document.getElementById(id);
 

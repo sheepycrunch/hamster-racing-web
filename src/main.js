@@ -1,9 +1,9 @@
 // Boot the controls first. Neither the engine module nor the pack gates sound check.
-import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=dd017b45';
-import { initGuide, createSoundCheck } from './guide.js?v=dd017b45';
-import { bindTouchControls } from './mobile_controls.js?v=dd017b45';
-import { drawKey, layoutDeck, syncPractice } from './deck.js?v=dd017b45';
-import { createPresenter } from './presenter.js?v=dd017b45';
+import { unpackHpk, TOTAL_ASSETS } from './hpk.js?v=58afdd49';
+import { initGuide, createSoundCheck } from './guide.js?v=58afdd49';
+import { bindTouchControls } from './mobile_controls.js?v=58afdd49';
+import { drawKey, layoutDeck, syncPractice } from './deck.js?v=58afdd49';
+import { createPresenter } from './presenter.js?v=58afdd49';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen');
@@ -15,7 +15,7 @@ const query = new URLSearchParams(location.search);
 
 // Repository server uses /web/ and /assets/. Static builds serve the pack next to index.html.
 const repo = /^\/web\/(?:index\.html)?$/.test(location.pathname);
-const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=dd017b45');
+const packURL = query.get('hpk') || (repo ? '../assets/export/hamster.hpk' : './hamster.hpk?v=58afdd49');
 const EXPECTED_HPK_BYTES = 18997221; // Refreshed from the actual pack by build_web_site.py.
 
 async function readWithProgress(res, signal) {
@@ -84,7 +84,9 @@ function wireInput(game) {
   const { audio } = check, { input } = game;
   const { closeVolume } = guide;
   const touch = bindTouchControls($('mobileControls'), input, drawKey);
+  const shifts = new Set();
   function clear() {
+    shifts.clear();
     touch.clear();
     input.clear();
   }
@@ -144,6 +146,7 @@ function wireInput(game) {
       e.preventDefault();
       if (!e.repeat) {
         if (!audio.ready) audio.unlock();
+        if (V37_KEYBITS[e.code] === 4) shifts.add(e.code);
         input.v37Down(V37_KEYBITS[e.code]);
       }
       return;
@@ -154,7 +157,9 @@ function wireInput(game) {
     input.down(key || '', e.code);
   });
   window.addEventListener('keyup', e => {
-    if (V37_KEYBITS[e.code]) input.v37Up(V37_KEYBITS[e.code]);
+    const bit = V37_KEYBITS[e.code];
+    if (bit === 4) shifts.delete(e.code);
+    if (bit && (bit !== 4 || !shifts.size)) input.v37Up(bit);
     input.up(e.code);
   });
   window.addEventListener('blur', clear);
@@ -228,10 +233,20 @@ function loop(game) {
   const STEP = 1 / 60, EPS = 0.001;
   let last = performance.now(), acc = 0;
   function frame(now) {
-    acc += Math.min(0.125, (now - last) / 1000);
+    const elapsed = Math.max(0, Math.min(0.125, (now - last) / 1000));
+    acc += elapsed;
     last = now;
-    if (acc >= STEP - EPS) {
-      while (acc >= STEP - EPS) { game.tick({ deferAudio: true }); acc -= STEP; }
+    // A rounded rAF timestamp can arrive just before a tick. Apply the
+    // tolerance only to this interval's nominal steps. Borrowing it for
+    // a further catch-up tick produces 2,0 pairs on a steady 60 Hz display.
+    const nominal = Math.max(1, Math.round(elapsed / STEP));
+    let steps = 0;
+    while (acc >= STEP - (steps < nominal ? EPS : 0)) {
+      game.tick({ deferAudio: true });
+      acc -= STEP;
+      steps++;
+    }
+    if (steps) {
       if (drop.dataset.mode === 'mobile') syncPractice(game.sparring);
       presenter.present(game);
       game.pumpAudio();
@@ -270,7 +285,7 @@ async function prepare(file) {
     // Observe both rejections immediately, even if the other request is slow.
     const [pack, { createGame }] = await Promise.all([
       readPack(),
-      import('./runtime.js?v=dd017b45').catch(error => {
+      import('./runtime.js?v=58afdd49').catch(error => {
         message = '게임 모듈을 불러오지 못했습니다.';
         picker = false;
         throw error;

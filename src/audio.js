@@ -1,8 +1,8 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { bossAudio } from './engine_data.js?v=dd017b45';
-import { parseSfx } from './hpk.js?v=dd017b45';
-import { impact } from './reveal_impact.js?v=dd017b45';
-import { tuning } from './tuning.js?v=dd017b45';
+import { bossAudio } from './engine_data.js?v=58afdd49';
+import { parseSfx } from './hpk.js?v=58afdd49';
+import { impact } from './reveal_impact.js?v=58afdd49';
+import { tuning } from './tuning.js?v=58afdd49';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
@@ -54,7 +54,7 @@ const TALK = 1 << 14, LAUGH = 1 << 16, THROW = 1 << 17, BREAKER = 1 << 23;
 const MASK = (1 << EVENTS.length) - 1;
 const f32 = Math.fround;
 
-// v36_boss_events.inc followed by v36_boss_sfx_data.inc, plus optional V37A trailer (IDs 250..253).
+// V37A follows the v36 bank. Its FIFO is contiguous, its embedded IDs are not.
 const bossCues = (() => {
   const raw = Uint8Array.from(atob(bossAudio), c => c.charCodeAt(0));
   const view = new DataView(raw.buffer), table = 10 * 8;
@@ -74,12 +74,18 @@ const bossCues = (() => {
       raw[v37Off] === 0x56 && raw[v37Off + 1] === 0x33 && raw[v37Off + 2] === 0x37 && raw[v37Off + 3] === 0x41) {
     const n = view.getUint32(v37Off + 4, true);
     const evBase = v37Off + 8;
-    const tblBase = (evBase + n * 8 + 15) & ~15;
+    const directory = evBase + n * 8;
+    const split = view.getUint32(directory, true);
+    const first = (directory + 8 + 15) & ~15;
+    const second = first + view.getUint32(directory + 4, true);
+    if (n !== 20 || split !== 4 || second % 16 || second <= first) throw new Error('Bad V37A directory');
     for (let i = 0; i < n; i++) {
       const p = evBase + i * 8;
-      const off = tblBase + view.getUint32(tblBase + i * 4, true);
+      const table = i < split ? first : second, j = i < split ? i : i - split;
+      const off = table + view.getUint32(table + j * 4, true);
       const sound = parseSfx(raw.buffer, off, 16 + 2 * view.getUint32(off + 8, true));
-      if (view.getUint8(p) !== 250 + i || sound.loop) throw new Error('Bad v37 cue ' + i);
+      if (view.getUint8(p) !== (i < split ? 250 : 224) + j || sound.loop || sound.rate !== AUDIO_RATE)
+        throw new Error('Bad v37 cue ' + i);
       list.push([sound, view.getUint8(p + 1), view.getUint16(p + 2, true), view.getUint32(p + 4, true)]);
     }
   }
@@ -623,8 +629,9 @@ export class AudioEngine {
   // the old approximate gains, jitter and wall-clock minGap would double up here.
   play(slot, { gain, rate = 1 } = {}) {
     const gs = this.legacy;
-    if (slot >= BOSS_CUE_BASE && slot < BOSS_CUE_BASE + bossCues.length) {
-      (gs.cues ??= []).push(slot - BOSS_CUE_BASE);
+    // 254 and 255 are still the headphones and chair impact in the legacy adapter.
+    if (slot >= 224 && slot < 254) {
+      (gs.cues ??= []).push(slot < BOSS_CUE_BASE ? 14 + slot - 224 : slot - BOSS_CUE_BASE);
       return;
     }
     if (slot === SFX.SQUEAK && gain === 1510 / 4096) {
