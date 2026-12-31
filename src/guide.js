@@ -1,8 +1,8 @@
-import { AudioEngine } from './audio.js?v=58afdd49';
-import { bootScreen } from './boot.js?v=58afdd49';
-import { drawVolume } from './deck.js?v=58afdd49';
-import { detectInputMode } from './mobile_controls.js?v=58afdd49';
-import { bindVolumeInput } from './volume_input.js?v=58afdd49';
+import { AudioEngine } from './audio.js?v=9930d00e';
+import { bootScreen } from './boot.js?v=9930d00e';
+import { drawVolume } from './deck.js?v=9930d00e';
+import { detectInputMode } from './mobile_controls.js?v=9930d00e';
+import { bindVolumeInput } from './volume_input.js?v=9930d00e';
 
 const $ = id => document.getElementById(id);
 
