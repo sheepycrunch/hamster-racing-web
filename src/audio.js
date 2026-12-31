@@ -1,8 +1,8 @@
 // Mono PCM port of src/asm/audio.asm. Only the final signed 16-bit mix goes to WebAudio.
-import { bossAudio } from './engine_data.js?v=adffc2dc';
-import { parseSfx } from './hpk.js?v=adffc2dc';
-import { impact } from './reveal_impact.js?v=adffc2dc';
-import { tuning } from './tuning.js?v=adffc2dc';
+import { bossAudio } from './engine_data.js?v=76aba528';
+import { parseSfx } from './hpk.js?v=76aba528';
+import { impact } from './reveal_impact.js?v=76aba528';
+import { tuning } from './tuning.js?v=76aba528';
 export const SFX = {
   WHIRR: 0, STEP: 1, SQUEAK: 2, BUMP: 3, SPINOUT: 4, SPLAT: 5, BGM_LOOP: 6, HAND_GRAB: 7,
   FANFARE: 8, VOICE_TITLE: 9, BGM_TITLE: 10, BGM_TUTORIAL: 11, FAIL_RISER: 12, BGM_SHOP: 13,
